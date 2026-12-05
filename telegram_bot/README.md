@@ -48,15 +48,9 @@ Or run telegram_bot/run_bot.ps1 after installing requirements.
 - /help — Usage and privacy details
 
 ## Timer and screen updates
-The test deadline is stored as a server-side Unix timestamp in the state database. The phone's clock is never authoritative. The total countdown is shown on the Telegram test card. It refreshes every MPSC_TIMER_REFRESH_SECONDS (default 5 seconds), and refreshes each second during the final 10 seconds. Question changes do not reset the countdown. The answer handler independently checks the deadline, so late taps are rejected even if the visible card has not refreshed yet.
+The test deadline is stored as a server-side Unix timestamp in the state database. The phone's clock is never authoritative. The total countdown is shown on the Telegram test card and the same message is edited every second for a live MM:SS display. The server-side deadline remains authoritative, so delayed Telegram edits never extend the test. Question changes do not reset the countdown. The answer handler independently checks the deadline, so late taps are rejected even if the visible card has not refreshed yet.
 
-Optional setting in telegram_bot/.env:
-
-~~~env
-MPSC_TIMER_REFRESH_SECONDS=5
-~~~
-
-The value is clamped between 5 and 30 seconds. The final 10 seconds are refreshed once per second.
+The Telegram card is refreshed once per second throughout the test. This uses one edit per second on the same message; answers and deadline validation continue to use the saved server-side deadline.
 
 ## State and privacy
 Question content is opened read-only. Personal bot progress is stored separately in telegram_bot/data/bot_state.sqlite3. It stores Telegram user ID, username, first name, selected options, timing and results. It is excluded from Git. Back up this local file to preserve student progress.
