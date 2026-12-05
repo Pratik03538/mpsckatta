@@ -1948,11 +1948,17 @@ async def post_init(application: Application) -> None:
             schedule_battle_timer(application, str(battle["challenge_id"]))
 
     for pending in battle_state.pending_challenges():
+        challenge_id = str(pending["challenge_id"])
         schedule_battle_expiry(
             application,
-            str(pending["challenge_id"]),
+            challenge_id,
             float(pending["expires_at"]),
         )
+        if pending.get("status") == "accepted":
+            application.create_task(
+                resume_accepted_battle(application, challenge_id),
+                name=f"mpsc-battle-resume-accepted-{challenge_id}",
+            )
 
 
 def main() -> None:
