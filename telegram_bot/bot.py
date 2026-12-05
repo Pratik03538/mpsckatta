@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
+import math
 import os
+import time
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -22,8 +26,13 @@ TOKEN = os.getenv("MPSC_TELEGRAM_BOT_TOKEN", "").strip()
 DB_PATH = Path(os.getenv("MPSC_DB_PATH", str(ROOT / "database" / "normalized" / "mpsc_student_ready_22965.db"))).expanduser()
 STATE_PATH = Path(os.getenv("MPSC_BOT_STATE_DB", str(BOT_DIR / "data" / "bot_state.sqlite3"))).expanduser()
 LOG_LEVEL = os.getenv("MPSC_BOT_LOG_LEVEL", "INFO").upper()
+TIMER_REFRESH_SECONDS = max(5, min(30, int(os.getenv("MPSC_TIMER_REFRESH_SECONDS", "5"))))
+TIME_PER_QUESTION_OPTIONS = (30, 45, 60)
 
-logging.basicConfig(level=getattr(logging, LOG_LEVEL, logging.INFO), format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL, logging.INFO),
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
 logger = logging.getLogger("mpsc-telegram-bot")
 
 bank: QuestionBank | None = None
@@ -44,19 +53,49 @@ def private_only(update: Update) -> bool:
     return bool(chat and chat.type == ChatType.PRIVATE)
 
 
+def format_duration(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    minutes, remainder = divmod(seconds, 60)
+    return f"{minutes:02d}:{remainder:02d}"
+
+
+def progress_bar(done: int, total: int, width: int = 12) -> str:
+    if total <= 0:
+        return "░" * width
+    filled = max(0, min(width, round(width * done / total)))
+    return "▓" * filled + "░" * (width - filled)
+
+
+def subject_title(slug: str | None) -> str:
+    if not slug or not bank:
+        return "All Subjects"
+    item = next((s for s in bank.subjects() if s["slug"] == slug), None)
+    return (item["name_mr"] or item["name_en"]) if item else slug.replace("-", " ").title()
+
+
+def private_notice_text() -> str:
+    return "🔒 Please open this bot in a private chat to take tests and view your personal progress."
+
+
 async def send_private_notice(update: Update) -> None:
     if update.effective_message:
-        await update.effective_message.reply_text("Please open this bot in a private chat to take quizzes and view your personal progress.")
+        await update.effective_message.reply_text(private_notice_text())
 
 
 def main_menu(user_id: int) -> InlineKeyboardMarkup:
     rows = [
-        [InlineKeyboardButton("📚 Subjects", callback_data="menu:subjects"), InlineKeyboardButton("🎯 Start Quiz", callback_data="menu:quiz")],
-        [InlineKeyboardButton("📊 My Progress", callback_data="menu:score"), InlineKeyboardButton("ℹ️ Help", callback_data="menu:help")],
+        [
+            InlineKeyboardButton("📚 Subjects", callback_data="menu:subjects"),
+            InlineKeyboardButton("📝 Start Test", callback_data="menu:quiz"),
+        ],
+        [
+            InlineKeyboardButton("📊 My Progress", callback_data="menu:score"),
+            InlineKeyboardButton("ℹ️ Help", callback_data="menu:help"),
+        ],
     ]
     active = state.active_session(user_id) if state else None
     if active:
-        rows.insert(1, [InlineKeyboardButton("▶ Resume Quiz", callback_data=f"resume:{active['session_id']}")])
+        rows.insert(1, [InlineKeyboardButton("▶ Resume Test", callback_data=f"resume:{active['session_id']}")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -73,253 +112,715 @@ def subject_keyboard(for_quiz: bool) -> InlineKeyboardMarkup:
 
 def length_keyboard(slug: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("5 Questions", callback_data=f"len:{slug}:5"), InlineKeyboardButton("10 Questions", callback_data=f"len:{slug}:10")],
-        [InlineKeyboardButton("20 Questions", callback_data=f"len:{slug}:20"), InlineKeyboardButton("30 Questions", callback_data=f"len:{slug}:30")],
+        [
+            InlineKeyboardButton("5 Questions", callback_data=f"len:{slug}:5"),
+            InlineKeyboardButton("10 Questions", callback_data=f"len:{slug}:10"),
+        ],
+        [
+            InlineKeyboardButton("20 Questions", callback_data=f"len:{slug}:20"),
+            InlineKeyboardButton("30 Questions", callback_data=f"len:{slug}:30"),
+        ],
         [InlineKeyboardButton("⬅️ Subjects", callback_data="menu:quiz")],
     ])
 
 
-def question_keyboard(session_id: str, row: dict, answered: bool = False) -> InlineKeyboardMarkup:
+def time_keyboard(slug: str, question_count: int) -> InlineKeyboardMarkup:
+    rows = []
+    for seconds in TIME_PER_QUESTION_OPTIONS:
+        total = question_count * seconds
+        label = f"⏱ {seconds} sec / Q  ·  {format_duration(total)} total"
+        rows.append([InlineKeyboardButton(label, callback_data=f"time:{slug}:{question_count}:{seconds}")])
+    rows.append([InlineKeyboardButton("⬅️ Question count", callback_data=f"sub:{slug}")])
+    return InlineKeyboardMarkup(rows)
+
+
+def question_keyboard(session_id: str, answered: bool = False) -> InlineKeyboardMarkup:
     if answered:
-        return InlineKeyboardMarkup([[InlineKeyboardButton("➡️ Next Question", callback_data=f"next:{session_id}")]])
-    buttons = [InlineKeyboardButton(key, callback_data=f"ans:{session_id}:{key}") for key in "ABCD"]
-    return InlineKeyboardMarkup([[buttons[0], buttons[1]], [buttons[2], buttons[3]]])
+        rows = [[InlineKeyboardButton("➡️ Next Question", callback_data=f"next:{session_id}")]]
+    else:
+        rows = [
+            [
+                InlineKeyboardButton("🅰 A", callback_data=f"ans:{session_id}:A"),
+                InlineKeyboardButton("🅱 B", callback_data=f"ans:{session_id}:B"),
+            ],
+            [
+                InlineKeyboardButton("🅲 C", callback_data=f"ans:{session_id}:C"),
+                InlineKeyboardButton("🅳 D", callback_data=f"ans:{session_id}:D"),
+            ],
+        ]
+    rows.append([InlineKeyboardButton("📤 Submit Test", callback_data=f"submitask:{session_id}")])
+    return InlineKeyboardMarkup(rows)
 
 
-def question_text(row: dict, position: int, total: int, session: dict) -> str:
-    subject = row.get("subject_name_mr") or row.get("subject_name_en") or "MPSC"
-    stem = row.get("question_text_mr") or row.get("question_text_en") or "(Question text unavailable)"
-    stem = short(stem, 1300)
-    options = "\n".join(f"<b>{key}.</b> {esc(short(str(row[f'option_{key.lower()}'],), 320))}" for key in "ABCD")
-    return (
-        f"<b>{esc(subject)}</b>\n"
-        f"<b>Question {position + 1}/{total}</b> · ID: <code>{esc(row['question_id'])}</code>\n\n"
-        f"{esc(stem)}\n\n"
-        f"{options}\n\n"
-        f"Tap the matching option button:"
+def submit_confirmation_keyboard(session_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Yes, Submit Test", callback_data=f"submityes:{session_id}")],
+        [InlineKeyboardButton("↩️ Continue Test", callback_data=f"submitkeep:{session_id}")],
+    ])
+
+
+def option_lines(row: dict[str, Any]) -> str:
+    return "\n".join(
+        f"<b>{key}.</b> {esc(short(str(row.get(f'option_{key.lower()}') or '—'), 420))}"
+        for key in "ABCD"
     )
 
 
-def answer_text(row: dict, selected: str) -> str:
-    correct = str(row["correct_option_key"])
+def answer_text(row: dict[str, Any], selected: str) -> str:
+    correct = str(row.get("correct_option_key") or "")
     is_correct = selected == correct
-    label = "✅ Correct!" if is_correct else "❌ Not quite."
-    result = (
-        f"{label}\n\n"
-        f"<b>Correct answer: {esc(correct)}</b>\n"
-        f"{esc(short(row['correct_answer_text'], 700))}"
-    )
+    status = "✅ Correct answer!" if is_correct else "❌ Incorrect answer"
     explanation = row.get("explanation_mr") or row.get("explanation_en") or ""
+    text = (
+        f"{status}\n"
+        f"Your answer: <b>{esc(selected)}</b>\n"
+        f"Correct answer: <b>{esc(correct)}</b> — {esc(short(str(row.get('correct_answer_text') or ''), 650))}"
+    )
     if explanation:
-        result += f"\n\n<b>Explanation:</b>\n{esc(short(explanation, 1000))}"
-    return result
+        text += f"\n\n<b>Explanation</b>\n{esc(short(str(explanation), 950))}"
+    return text
+
+
+def render_quiz_screen(session_id: str, user_id: int) -> tuple[str, InlineKeyboardMarkup] | None:
+    assert bank and state
+    session = state.session(session_id, user_id)
+    if not session or session["status"] != "active":
+        return None
+    position = int(session["current_index"])
+    sq = state.session_question(session_id, position)
+    if not sq:
+        raise BankError("Current quiz item is missing")
+    row = bank.question(sq["question_id"])
+    if not row:
+        raise BankError("Question is missing from the question bank")
+
+    metrics = state.session_metrics(session_id)
+    total = metrics["total"]
+    remaining = max(0, math.ceil(float(session["deadline_at"] or time.time()) - time.time()))
+    progress = progress_bar(metrics["attempted"], total)
+    subject = row.get("subject_name_mr") or row.get("subject_name_en") or "MPSC"
+    timer_label = f"⏳ <b>{format_duration(remaining)}</b> remaining"
+    if remaining <= 60:
+        timer_label = f"⚠️ <b>{format_duration(remaining)}</b> remaining"
+    if remaining <= 10:
+        timer_label = f"🚨 <b>{format_duration(remaining)}</b> — final seconds"
+
+    lines = [
+        "╭━━━ <b>MPSC KATTA · TIMED TEST</b> ━━━╮",
+        f"📚 <b>{esc(subject)}</b>",
+        f"🧩 <b>Question {position + 1} of {total}</b>     ✅ {metrics['attempted']} answered",
+        f"<code>{progress}</code>  <b>{round(100 * metrics['attempted'] / total) if total else 0}%</b>",
+        timer_label,
+        "━━━━━━━━━━━━━━━━━━━━",
+        esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or "Question unavailable"), 1500)),
+        "",
+        option_lines(row),
+        "",
+    ]
+    selected = sq.get("selected_option_key")
+    if selected:
+        lines.extend(["━━━━━━━━━━━━━━━━━━━━", answer_text(row, str(selected))])
+        keyboard = question_keyboard(session_id, answered=True)
+    else:
+        lines.append("<i>Select one option below. Your answer is saved immediately.</i>")
+        keyboard = question_keyboard(session_id, answered=False)
+
+    return "\n".join(lines), keyboard
+
+
+def render_submit_confirmation(session_id: str, user_id: int) -> str:
+    assert state
+    metrics = state.session_metrics(session_id)
+    return (
+        "📤 <b>Submit this test?</b>\n\n"
+        f"✅ Answered: <b>{metrics['attempted']} / {metrics['total']}</b>\n"
+        f"⬜ Unanswered: <b>{metrics['unanswered']}</b>\n\n"
+        "Unanswered questions will remain blank. Once submitted, this test cannot be continued."
+    )
+
+
+def render_result(summary: dict[str, Any]) -> str:
+    reason = {
+        "manual": "Submitted by you",
+        "time_expired": "Time is over · Auto-submitted",
+        "all_answered": "All questions answered",
+    }.get(summary.get("finish_reason"), "Test submitted")
+    title = "⏰ <b>Time is over!</b>" if summary.get("finish_reason") == "time_expired" else "🏁 <b>Test submitted</b>"
+    return (
+        f"{title}\n"
+        f"<i>{reason}</i>\n\n"
+        "╭━━━ <b>YOUR RESULT</b> ━━━╮\n"
+        f"🏆 Score: <b>{summary['correct']} / {summary['total']}</b>\n"
+        f"✅ Correct: <b>{summary['correct']}</b>\n"
+        f"❌ Incorrect: <b>{summary['incorrect']}</b>\n"
+        f"⬜ Unanswered: <b>{summary['unanswered']}</b>\n"
+        f"🎯 Accuracy: <b>{summary['accuracy']:.1f}%</b>\n"
+        f"📈 Overall score: <b>{summary['percentage']:.1f}%</b>\n"
+        f"⏱ Time used: <b>{format_duration(summary['elapsed_seconds'])}</b>\n"
+        "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
+        "Your result and progress have been saved."
+    )
+
+
+def cancel_timer(application: Application, session_id: str) -> None:
+    tasks = application.bot_data.setdefault("quiz_timer_tasks", {})
+    task = tasks.pop(session_id, None)
+    if task and not task.done():
+        task.cancel()
+
+
+async def publish_session_screen(application: Application, session_id: str, user_id: int) -> None:
+    """Edit the stored quiz message, or recreate it if Telegram no longer has it."""
+    assert state
+    session = state.session(session_id, user_id)
+    if not session:
+        return
+    if session["status"] == "completed":
+        summary = state.session_summary(session_id, user_id)
+        text = render_result(summary) if summary else "Test submitted."
+        markup = main_menu(user_id)
+        cancel_timer(application, session_id)
+    elif session["status"] == "cancelled":
+        text = "This test was cancelled."
+        markup = main_menu(user_id)
+        cancel_timer(application, session_id)
+    else:
+        if session["deadline_at"] is not None and time.time() >= float(session["deadline_at"]):
+            summary = state.submit_session(session_id, user_id, "time_expired")
+            text = render_result(summary) if summary else "Time is over. Test submitted."
+            markup = main_menu(user_id)
+            cancel_timer(application, session_id)
+        else:
+            rendered = render_quiz_screen(session_id, user_id)
+            if not rendered:
+                return
+            text, markup = rendered
+
+    chat_id = int(session["chat_id"])
+    message_id = session.get("message_id")
+    if message_id:
+        try:
+            await application.bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=int(message_id),
+                text=text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+            return
+        except BadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            logger.info("Could not edit quiz screen %s; sending a replacement: %s", session_id, exc)
+        except TelegramError:
+            logger.exception("Could not update quiz screen %s", session_id)
+            return
+
+    try:
+        sent = await application.bot.send_message(
+            chat_id=chat_id,
+            text=text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=markup,
+            disable_web_page_preview=True,
+        )
+        state.set_message_id(session_id, user_id, sent.message_id)
+    except TelegramError:
+        logger.exception("Could not send quiz screen for session %s", session_id)
+
+
+async def timer_loop(application: Application, session_id: str, user_id: int) -> None:
+    """Refresh the same Telegram quiz card periodically and enforce its saved deadline."""
+    try:
+        while True:
+            assert state
+            session = state.session(session_id, user_id)
+            if not session or session["status"] != "active":
+                return
+            remaining = float(session["deadline_at"] or 0) - time.time()
+            if remaining <= 0:
+                state.submit_session(session_id, user_id, "time_expired")
+                await publish_session_screen(application, session_id, user_id)
+                return
+            await asyncio.sleep(1 if remaining <= 10 else TIMER_REFRESH_SECONDS)
+            await publish_session_screen(application, session_id, user_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("Timer loop failed for quiz session %s", session_id)
+
+
+def schedule_timer(application: Application, session_id: str, user_id: int) -> None:
+    tasks = application.bot_data.setdefault("quiz_timer_tasks", {})
+    current = tasks.get(session_id)
+    if current and not current.done():
+        return
+    tasks[session_id] = application.create_task(
+        timer_loop(application, session_id, user_id),
+        name=f"mpsc-quiz-timer-{session_id}",
+    )
+
+
+async def show_result_in_callback(query, application: Application, session_id: str, user_id: int) -> None:
+    assert state
+    summary = state.session_summary(session_id, user_id)
+    if not summary:
+        await query.edit_message_text("Test details could not be found.", reply_markup=main_menu(user_id))
+        return
+    cancel_timer(application, session_id)
+    await query.edit_message_text(
+        render_result(summary),
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_menu(user_id),
+        disable_web_page_preview=True,
+    )
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
-        await send_private_notice(update); return
+        await send_private_notice(update)
+        return
     user = update.effective_user
     assert user and state
     state.touch_user(user.id, user.username or "", user.first_name or "")
     await update.effective_message.reply_text(
-        "<b>Welcome to MPSC Katta! 📚</b>\n\n"
-        "Practice MCQs subject-wise, take timed-length quizzes and track your progress.\n"
-        "Choose an option below to begin.",
-        parse_mode=ParseMode.HTML, reply_markup=main_menu(user.id),
+        "<b>Welcome to MPSC Katta 📚</b>\n\n"
+        "Choose a subject, set your test length and time, then start your test.\n"
+        "Your answers and progress are saved as you go.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_menu(user.id),
     )
 
 
 async def subjects_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not private_only(update): await send_private_notice(update); return
+    if not private_only(update):
+        await send_private_notice(update)
+        return
     user = update.effective_user
-    if user and state: state.touch_user(user.id, user.username or "", user.first_name or "")
-    await update.effective_message.reply_text("<b>Select a subject:</b>", parse_mode=ParseMode.HTML, reply_markup=subject_keyboard(False))
+    if user and state:
+        state.touch_user(user.id, user.username or "", user.first_name or "")
+    await update.effective_message.reply_text(
+        "<b>📚 Select a subject</b>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=subject_keyboard(False),
+    )
 
 
 async def quiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not private_only(update): await send_private_notice(update); return
+    if not private_only(update):
+        await send_private_notice(update)
+        return
     user = update.effective_user
-    if user and state: state.touch_user(user.id, user.username or "", user.first_name or "")
-    await update.effective_message.reply_text("<b>Choose a subject for your quiz:</b>", parse_mode=ParseMode.HTML, reply_markup=subject_keyboard(True))
+    if user and state:
+        state.touch_user(user.id, user.username or "", user.first_name or "")
+    await update.effective_message.reply_text(
+        "<b>📝 Choose a subject for your test</b>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=subject_keyboard(True),
+    )
+
+
+async def show_score(send_callable, user_id: int) -> None:
+    assert state
+    progress = state.progress(user_id)
+    accuracy = (
+        100 * progress["total_correct"] / progress["total_answered"]
+        if progress["total_answered"]
+        else 0
+    )
+    await send_callable(
+        "<b>📊 Your MPSC Progress</b>\n\n"
+        f"Questions attempted: <b>{progress['total_answered']}</b>\n"
+        f"Correct answers: <b>{progress['total_correct']}</b>\n"
+        f"Accuracy: <b>{accuracy:.1f}%</b>\n"
+        f"Completed tests: <b>{progress['completed_quizzes']}</b>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_menu(user_id),
+    )
 
 
 async def score_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not private_only(update): await send_private_notice(update); return
+    if not private_only(update):
+        await send_private_notice(update)
+        return
     user = update.effective_user
     assert user and state
     state.touch_user(user.id, user.username or "", user.first_name or "")
     await show_score(update.effective_message.reply_text, user.id)
 
 
-async def show_score(send_callable, user_id: int) -> None:
-    assert state
-    p = state.progress(user_id)
-    accuracy = (100 * p["total_correct"] / p["total_answered"]) if p["total_answered"] else 0
-    await send_callable(
-        f"<b>📊 Your MPSC Progress</b>\n\n"
-        f"Questions attempted: <b>{p['total_answered']}</b>\n"
-        f"Correct answers: <b>{p['total_correct']}</b>\n"
-        f"Accuracy: <b>{accuracy:.1f}%</b>\n"
-        f"Completed quizzes: <b>{p['completed_quizzes']}</b>",
-        parse_mode=ParseMode.HTML, reply_markup=main_menu(user_id),
-    )
-
-
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not private_only(update): await send_private_notice(update); return
+    if not private_only(update):
+        await send_private_notice(update)
+        return
     await update.effective_message.reply_text(
-        "<b>MPSC Katta Bot Help</b>\n\n"
-        "/start — Main menu\n/subjects — Browse subjects\n/quiz — Start a quiz\n/score — Your progress\n/cancel — Stop the active quiz\n/help — This help\n\n"
-        "Choose a subject, select quiz length, and tap one of the four options. Your answer is revealed after selection.\n\n"
-        "Privacy: the bot stores your Telegram user ID, display name, quiz answers and score in its local state database. It does not need your phone number.\n\n"
-        "Note: database structure and option mapping are checked; answer facts have not all been independently certified against official MPSC final answer keys.",
-        parse_mode=ParseMode.HTML, reply_markup=main_menu(update.effective_user.id),
+        "<b>MPSC Katta Test Help</b>\n\n"
+        "/start — Main menu\n"
+        "/subjects — Browse subjects\n"
+        "/quiz — Start a timed test\n"
+        "/score — Your saved progress\n"
+        "/cancel — Cancel the active test\n"
+        "/help — This help\n\n"
+        "Select a subject, question count and seconds per question. The total deadline is enforced by the bot, not your phone clock. Each answer is saved immediately. You can submit early or let the timer submit automatically.\n\n"
+        "Your Telegram user ID, display name, selected answers and test results are stored in the local state database. The question bank remains read-only.\n\n"
+        "Note: structural database checks and answer-option links do not independently certify every fact against official MPSC final answer keys.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_menu(update.effective_user.id),
     )
 
 
 async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not private_only(update): await send_private_notice(update); return
+    if not private_only(update):
+        await send_private_notice(update)
+        return
     user = update.effective_user
     assert user and state
     state.touch_user(user.id, user.username or "", user.first_name or "")
+    active = state.active_session(user.id)
     cancelled = state.cancel_active(user.id)
-    text = "Your active quiz was cancelled." if cancelled else "You do not have an active quiz."
+    if active:
+        cancel_timer(context.application, active["session_id"])
+    text = "Your active test was cancelled. Saved answers remain in your local progress totals." if cancelled else "You do not have an active test."
     await update.effective_message.reply_text(text, reply_markup=main_menu(user.id))
 
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     user = update.effective_user
-    if not query or not user: return
+    if not query or not user:
+        return
     if not private_only(update):
-        await query.answer("Use the bot in a private chat.", show_alert=True); return
+        await query.answer("Use the bot in a private chat.", show_alert=True)
+        return
     assert bank and state
     state.touch_user(user.id, user.username or "", user.first_name or "")
     await query.answer()
     data = query.data or ""
     try:
         if data == "menu:home":
-            await query.edit_message_text("<b>MPSC Katta 📚</b>\nChoose what you want to do:", parse_mode=ParseMode.HTML, reply_markup=main_menu(user.id))
-            return
-        if data == "menu:subjects":
-            await query.edit_message_text("<b>Select a subject:</b>", parse_mode=ParseMode.HTML, reply_markup=subject_keyboard(False)); return
-        if data == "menu:quiz":
-            await query.edit_message_text("<b>Choose a subject for your quiz:</b>", parse_mode=ParseMode.HTML, reply_markup=subject_keyboard(True)); return
-        if data == "menu:score":
-            p = state.progress(user.id)
-            accuracy = (100 * p["total_correct"] / p["total_answered"]) if p["total_answered"] else 0
             await query.edit_message_text(
-                f"<b>📊 Your MPSC Progress</b>\n\nQuestions attempted: <b>{p['total_answered']}</b>\nCorrect answers: <b>{p['total_correct']}</b>\nAccuracy: <b>{accuracy:.1f}%</b>\nCompleted quizzes: <b>{p['completed_quizzes']}</b>",
-                parse_mode=ParseMode.HTML, reply_markup=main_menu(user.id))
-            return
-        if data == "menu:help":
-            await query.edit_message_text("Use /quiz to choose a subject and length. /score shows your progress. /cancel stops an active quiz.\n\nYour user ID, quiz answers and score are stored in the bot's local state database.", reply_markup=main_menu(user.id)); return
-        if data.startswith("browse:"):
-            slug = data.split(":",1)[1]
-            item = next((s for s in bank.subjects() if s["slug"] == slug), None)
-            if not item:
-                await query.edit_message_text("Subject not found.", reply_markup=subject_keyboard(False)); return
-            await query.edit_message_text(
-                f"<b>{esc(item['name_en'])} · {esc(item['name_mr'])}</b>\n\nAvailable MCQs: <b>{item['count']:,}</b>\n\nChoose a quiz length to practise this subject:",
+                "<b>MPSC Katta 📚</b>\nChoose an option below:",
                 parse_mode=ParseMode.HTML,
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("5 Questions", callback_data=f"len:{slug}:5"), InlineKeyboardButton("10 Questions", callback_data=f"len:{slug}:10")],
-                    [InlineKeyboardButton("20 Questions", callback_data=f"len:{slug}:20"), InlineKeyboardButton("30 Questions", callback_data=f"len:{slug}:30")],
-                    [InlineKeyboardButton("⬅️ Subjects", callback_data="menu:subjects")]
-                ])
-            ); return
+                reply_markup=main_menu(user.id),
+            )
+            return
+
+        if data == "menu:subjects":
+            await query.edit_message_text(
+                "<b>📚 Select a subject</b>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=subject_keyboard(False),
+            )
+            return
+
+        if data == "menu:quiz":
+            await query.edit_message_text(
+                "<b>📝 Choose a subject for your test</b>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=subject_keyboard(True),
+            )
+            return
+
+        if data == "menu:score":
+            await show_score(query.edit_message_text, user.id)
+            return
+
+        if data == "menu:help":
+            await query.edit_message_text(
+                "Choose a subject, select the number of questions and time per question. "
+                "Answers are saved immediately. Use Submit Test to finish early, or the deadline will submit it automatically.",
+                reply_markup=main_menu(user.id),
+            )
+            return
+
+        if data.startswith("browse:"):
+            slug = data.split(":", 1)[1]
+            item = next((subject for subject in bank.subjects() if subject["slug"] == slug), None)
+            if not item:
+                await query.edit_message_text("Subject not found.", reply_markup=subject_keyboard(False))
+                return
+            await query.edit_message_text(
+                f"<b>{esc(item['name_en'])} · {esc(item['name_mr'])}</b>\n\n"
+                f"Available MCQs: <b>{item['count']:,}</b>\n\nChoose the test length:",
+                parse_mode=ParseMode.HTML,
+                reply_markup=length_keyboard(slug),
+            )
+            return
+
         if data.startswith("sub:"):
-            slug = data.split(":",1)[1]
-            valid = {s["slug"] for s in bank.subjects()}
+            slug = data.split(":", 1)[1]
+            valid = {subject["slug"] for subject in bank.subjects()}
             if slug != "all" and slug not in valid:
-                await query.edit_message_text("This subject is not available. Please choose again.", reply_markup=subject_keyboard(True)); return
-            title = "All Subjects" if slug == "all" else next(s["name_mr"] for s in bank.subjects() if s["slug"] == slug)
-            await query.edit_message_text(f"<b>{esc(title)}</b>\nChoose quiz length:", parse_mode=ParseMode.HTML, reply_markup=length_keyboard(slug)); return
+                await query.edit_message_text(
+                    "This subject is not available. Please choose again.",
+                    reply_markup=subject_keyboard(True),
+                )
+                return
+            title = "All Subjects" if slug == "all" else subject_title(slug)
+            await query.edit_message_text(
+                f"<b>{esc(title)}</b>\n\nHow many questions do you want in this test?",
+                parse_mode=ParseMode.HTML,
+                reply_markup=length_keyboard(slug),
+            )
+            return
+
         if data.startswith("len:"):
-            _, slug, raw_length = data.split(":",2)
+            _, slug, raw_length = data.split(":", 2)
             length = int(raw_length)
-            if length not in (5,10,20,30): raise ValueError("Unsupported quiz length")
+            if length not in (5, 10, 20, 30):
+                raise ValueError("Unsupported test length")
+            title = "All Subjects" if slug == "all" else subject_title(slug)
+            duration_examples = " · ".join(
+                f"{length * value // 60}m {length * value % 60:02d}s"
+                for value in TIME_PER_QUESTION_OPTIONS
+            )
+            await query.edit_message_text(
+                f"<b>⏱ Set your test timing</b>\n\n"
+                f"Subject: <b>{esc(title)}</b>\n"
+                f"Questions: <b>{length}</b>\n\n"
+                "Choose the time allowed for each question. Total test time is calculated automatically.\n"
+                f"<i>Available total times: {duration_examples}</i>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=time_keyboard(slug, length),
+            )
+            return
+
+        if data.startswith("time:"):
+            _, slug, raw_length, raw_seconds = data.split(":", 3)
+            length = int(raw_length)
+            seconds_per_question = int(raw_seconds)
+            if length not in (5, 10, 20, 30) or seconds_per_question not in TIME_PER_QUESTION_OPTIONS:
+                raise ValueError("Invalid test timing selection")
             ids = bank.sample_question_ids(None if slug == "all" else slug, length)
             if len(ids) < length:
-                await query.edit_message_text(f"Only {len(ids)} questions are available for this selection.", reply_markup=main_menu(user.id)); return
-            session_id = state.create_session(user.id, query.message.chat_id, None if slug == "all" else slug, ids)
-            session = state.session(session_id, user.id)
-            row = bank.question(ids[0])
-            if not row or not session: raise BankError("Could not load the first quiz question")
-            await query.edit_message_text(question_text(row,0,length,session), parse_mode=ParseMode.HTML, reply_markup=question_keyboard(session_id,row))
-            return
-        if data.startswith("resume:"):
-            session_id = data.split(":",1)[1]
-            session = state.session(session_id,user.id)
-            if not session or session["status"] != "active":
-                await query.edit_message_text("No active quiz to resume.", reply_markup=main_menu(user.id)); return
-            sq = state.session_question(session_id,session["current_index"])
-            if not sq: raise BankError("Quiz question record is missing")
-            row = bank.question(sq["question_id"])
-            if not row: raise BankError("Question is missing from the bank")
-            answered = sq["selected_option_key"] is not None
-            text = question_text(row,session["current_index"],session["question_count"],session)
-            if answered: text += "\n\n" + answer_text(row,sq["selected_option_key"])
-            await query.edit_message_text(text,parse_mode=ParseMode.HTML,reply_markup=question_keyboard(session_id,row,answered)); return
-        if data.startswith("ans:"):
-            _, session_id, selected = data.split(":",2)
-            if selected not in "ABCD": raise ValueError("Invalid option")
-            session = state.session(session_id,user.id)
-            if not session or session["status"] != "active":
-                await query.edit_message_text("This quiz is no longer active.",reply_markup=main_menu(user.id)); return
-            pos = session["current_index"]
-            sq = state.session_question(session_id,pos)
-            if not sq: raise BankError("Current quiz item is missing")
-            row = bank.question(sq["question_id"])
-            if not row: raise BankError("Question is missing from the bank")
-            if sq["selected_option_key"] is None:
-                state.record_answer(session_id,user.id,pos,selected,selected == row["correct_option_key"])
-                sq = state.session_question(session_id,pos) or sq
-            selected = sq["selected_option_key"] or selected
-            prefix = question_text(row,pos,session["question_count"],session)
-            await query.edit_message_text(prefix + "\n\n" + answer_text(row,selected),parse_mode=ParseMode.HTML,reply_markup=question_keyboard(session_id,row,True)); return
-        if data.startswith("next:"):
-            session_id = data.split(":",1)[1]
-            session = state.session(session_id,user.id)
-            if not session or session["status"] != "active":
-                await query.edit_message_text("This quiz has finished or was cancelled.",reply_markup=main_menu(user.id)); return
-            updated = state.advance(session_id,user.id)
-            if updated is None:
-                final = state.session(session_id,user.id)
-                score = final["score"] if final else session["score"]
-                total = session["question_count"]
-                accuracy = 100 * score / total if total else 0
                 await query.edit_message_text(
-                    f"<b>🎉 Quiz completed!</b>\n\nScore: <b>{score}/{total}</b>\nAccuracy: <b>{accuracy:.1f}%</b>\n\nKeep practising!",
-                    parse_mode=ParseMode.HTML, reply_markup=main_menu(user.id))
+                    f"Only {len(ids)} unique questions are available for this selection.",
+                    reply_markup=main_menu(user.id),
+                )
                 return
-            sq = state.session_question(session_id,updated["current_index"])
-            row = bank.question(sq["question_id"]) if sq else None
-            if not row: raise BankError("Next question could not be loaded")
-            await query.edit_message_text(question_text(row,updated["current_index"],updated["question_count"],updated),parse_mode=ParseMode.HTML,reply_markup=question_keyboard(session_id,row)); return
-        await query.answer("Unknown action. Please use /start.",show_alert=True)
+            duration_seconds = length * seconds_per_question
+            message_id = query.message.message_id if query.message else None
+            session_id = state.create_session(
+                user.id,
+                query.message.chat_id,
+                None if slug == "all" else slug,
+                ids,
+                duration_seconds=duration_seconds,
+                message_id=message_id,
+            )
+            rendered = render_quiz_screen(session_id, user.id)
+            if not rendered:
+                raise BankError("Could not prepare the first test question")
+            text, markup = rendered
+            await query.edit_message_text(
+                text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+            if message_id:
+                state.set_message_id(session_id, user.id, message_id)
+            schedule_timer(context.application, session_id, user.id)
+            return
+
+        if data.startswith("resume:"):
+            session_id = data.split(":", 1)[1]
+            session = state.session(session_id, user.id)
+            if not session or session["status"] != "active":
+                await query.edit_message_text(
+                    "There is no active test to resume.",
+                    reply_markup=main_menu(user.id),
+                )
+                return
+            if session["deadline_at"] is not None and time.time() >= float(session["deadline_at"]):
+                state.submit_session(session_id, user.id, "time_expired")
+                await show_result_in_callback(query, context.application, session_id, user.id)
+                return
+            if query.message:
+                state.set_message_id(session_id, user.id, query.message.message_id)
+            rendered = render_quiz_screen(session_id, user.id)
+            if not rendered:
+                raise BankError("Could not restore the saved test")
+            text, markup = rendered
+            await query.edit_message_text(
+                text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+            schedule_timer(context.application, session_id, user.id)
+            return
+
+        if data.startswith("ans:"):
+            _, session_id, selected = data.split(":", 2)
+            if selected not in {"A", "B", "C", "D"}:
+                raise ValueError("Invalid option")
+            session = state.session(session_id, user.id)
+            if not session or session["status"] != "active":
+                summary = state.session_summary(session_id, user.id)
+                if summary:
+                    await show_result_in_callback(query, context.application, session_id, user.id)
+                else:
+                    await query.edit_message_text("This test is no longer active.", reply_markup=main_menu(user.id))
+                return
+            position = int(session["current_index"])
+            sq = state.session_question(session_id, position)
+            if not sq:
+                raise BankError("Current test item is missing")
+            row = bank.question(sq["question_id"])
+            if not row:
+                raise BankError("Question is missing from the question bank")
+            if sq["selected_option_key"] is None:
+                state.record_answer(
+                    session_id,
+                    user.id,
+                    position,
+                    selected,
+                    selected == row["correct_option_key"],
+                )
+            latest = state.session(session_id, user.id)
+            if latest and latest["status"] == "completed":
+                await show_result_in_callback(query, context.application, session_id, user.id)
+            else:
+                rendered = render_quiz_screen(session_id, user.id)
+                if not rendered:
+                    raise BankError("Could not refresh the current question")
+                text, markup = rendered
+                await query.edit_message_text(
+                    text,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=markup,
+                    disable_web_page_preview=True,
+                )
+            return
+
+        if data.startswith("next:"):
+            session_id = data.split(":", 1)[1]
+            session = state.session(session_id, user.id)
+            if not session or session["status"] != "active":
+                summary = state.session_summary(session_id, user.id)
+                if summary:
+                    await show_result_in_callback(query, context.application, session_id, user.id)
+                else:
+                    await query.edit_message_text("This test has finished or was cancelled.", reply_markup=main_menu(user.id))
+                return
+            updated = state.advance(session_id, user.id)
+            if not updated:
+                await show_result_in_callback(query, context.application, session_id, user.id)
+                return
+            rendered = render_quiz_screen(session_id, user.id)
+            if not rendered:
+                raise BankError("Next question could not be loaded")
+            text, markup = rendered
+            await query.edit_message_text(
+                text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+            return
+
+        if data.startswith("submitask:"):
+            session_id = data.split(":", 1)[1]
+            session = state.session(session_id, user.id)
+            if not session or session["status"] != "active":
+                summary = state.session_summary(session_id, user.id)
+                if summary:
+                    await show_result_in_callback(query, context.application, session_id, user.id)
+                else:
+                    await query.edit_message_text("There is no active test to submit.", reply_markup=main_menu(user.id))
+                return
+            if session["deadline_at"] is not None and time.time() >= float(session["deadline_at"]):
+                state.submit_session(session_id, user.id, "time_expired")
+                await show_result_in_callback(query, context.application, session_id, user.id)
+                return
+            await query.edit_message_text(
+                render_submit_confirmation(session_id, user.id),
+                parse_mode=ParseMode.HTML,
+                reply_markup=submit_confirmation_keyboard(session_id),
+            )
+            return
+
+        if data.startswith("submitkeep:"):
+            session_id = data.split(":", 1)[1]
+            rendered = render_quiz_screen(session_id, user.id)
+            if not rendered:
+                summary = state.session_summary(session_id, user.id)
+                if summary:
+                    await show_result_in_callback(query, context.application, session_id, user.id)
+                else:
+                    await query.edit_message_text("This test is no longer active.", reply_markup=main_menu(user.id))
+                return
+            text, markup = rendered
+            await query.edit_message_text(
+                text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+            return
+
+        if data.startswith("submityes:"):
+            session_id = data.split(":", 1)[1]
+            state.submit_session(session_id, user.id, "manual")
+            await show_result_in_callback(query, context.application, session_id, user.id)
+            return
+
+        await query.answer("Unknown action. Please use /start.", show_alert=True)
+
     except (ValueError, BankError) as exc:
         logger.warning("Callback rejected for user %s: %s", user.id, exc)
-        try: await query.edit_message_text(f"Could not process that action: {esc(exc)}",parse_mode=ParseMode.HTML,reply_markup=main_menu(user.id))
-        except TelegramError: pass
+        try:
+            await query.edit_message_text(
+                f"Could not process that action: {esc(exc)}",
+                parse_mode=ParseMode.HTML,
+                reply_markup=main_menu(user.id),
+            )
+        except TelegramError:
+            pass
     except BadRequest as exc:
         logger.info("Telegram message update rejected: %s", exc)
     except Exception:
         logger.exception("Unhandled callback error")
-        try: await query.edit_message_text("Something went wrong. Please use /start and try again.",reply_markup=main_menu(user.id))
-        except TelegramError: pass
+        try:
+            await query.edit_message_text(
+                "Something went wrong. Your already-saved answers are safe. Please use /start to resume.",
+                reply_markup=main_menu(user.id),
+            )
+        except TelegramError:
+            pass
 
 
 async def post_init(application: Application) -> None:
     global bank, state
     bank = QuestionBank(DB_PATH)
     state = BotState(STATE_PATH)
-    logger.info("MPSC question bank ready: %s | subjects=%d | questions=%d", DB_PATH, len(bank.subjects()), 22_965)
+    logger.info(
+        "MPSC question bank ready: %s | subjects=%d | questions=%d",
+        DB_PATH,
+        len(bank.subjects()),
+        22_965,
+    )
+    # Re-create in-memory timer tasks from persisted deadlines after a process restart.
+    for session in state.active_sessions():
+        session_id = session["session_id"]
+        user_id = int(session["user_id"])
+        if session["deadline_at"] is not None and time.time() >= float(session["deadline_at"]):
+            state.submit_session(session_id, user_id, "time_expired")
+            application.create_task(
+                publish_session_screen(application, session_id, user_id),
+                name=f"mpsc-quiz-expired-{session_id}",
+            )
+        else:
+            schedule_timer(application, session_id, user_id)
 
 
 def main() -> None:
     if not TOKEN:
-        raise SystemExit("MPSC_TELEGRAM_BOT_TOKEN is missing. Create telegram_bot/.env from .env.example and set your BotFather token.")
+        raise SystemExit(
+            "MPSC_TELEGRAM_BOT_TOKEN is missing. Create telegram_bot/.env from .env.example and set your BotFather token."
+        )
     try:
         application = Application.builder().token(TOKEN).post_init(post_init).build()
         application.add_handler(CommandHandler("start", start))
