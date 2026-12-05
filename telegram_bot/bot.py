@@ -1276,81 +1276,55 @@ async def battle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     user = update.effective_user
     sender_chat = message.sender_chat if message else None
     anonymous_group_command = bool(
-        chat
-        and sender_chat
-        and int(sender_chat.id) == int(chat.id)
+        chat and sender_chat and int(sender_chat.id) == int(chat.id)
         and chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}
     )
-    if not chat or not battle_state or (not user and not anonymous_group_command):
+    if not chat or not message or not battle_state:
         return
     if chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
-        await update.effective_message.reply_text(
-            "ग्रुपमध्ये /battle वापरून आव्हान तयार करा. चॅनेलसाठी बॉटला प्रशासक करून वैयक्तिक संदेशातून /battlepanel @channel वापरा."
+        await message.reply_text("बॅटल एरिना फक्त Telegram group/supergroup मध्ये चालतो.")
+        return
+    if not await ensure_battle_group_admin(context.bot, chat.id):
+        await message.reply_text(
+            "⚠️ Battle Arena साठी bot ला या group मध्ये administrator बनवा. "
+            "वेगवेगळे ephemeral player feeds आणि त्यांचे live updates यासाठी ही परवानगी आवश्यक आहे."
         )
         return
+
+    if anonymous_group_command or not user:
+        draft_id = battle_state.create_draft(
+            0, "अनामिक प्रशासक", chat.id, str(chat.type), anonymous_creator=True
+        )
+        await message.reply_text(
+            "⚔️ अनामिक admin challenge तयार करण्यासाठी खालील button दाबा. "
+            "पहिला claim करणारा सदस्य subject/time/question निवडू शकेल.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("⚔️ आव्हान configure करा", callback_data=f"bclaim:{draft_id}")
+            ]]),
+        )
+        return
+
     draft_id = battle_state.create_draft(
-        user.id if user else 0,
-        (user.full_name or user.first_name or "खेळाडू") if user else "अनामिक प्रशासक",
+        user.id, user.full_name or user.first_name or "खेळाडू",
+        chat.id, str(chat.type),
+    )
+    ephemeral_id = await send_group_ephemeral(
+        context.bot,
         chat.id,
-        str(chat.type),
-        anonymous_creator=anonymous_group_command,
+        user.id,
+        "⚔️ <b>नवीन Open Challenge configure करा</b>\n\n"
+        "विषय निवडा. ही selector screen फक्त तुम्हाला दिसेल.",
+        battle_subject_keyboard(draft_id),
     )
-    instructions = (
-        "⚔️ <b>नवीन खुली बॅटल तयार करा</b>\n\nप्रथम विषय, नंतर प्रत्येक प्रश्नासाठी वेळ आणि शेवटी ५, १० किंवा १५ प्रश्न निवडा. प्रतिस्पर्धी फक्त आव्हान स्वीकारेल."
-    )
-    if anonymous_group_command:
-        instructions += "\n\n<i>तुम्ही अनामिक प्रशासक म्हणून हा आदेश पाठवला आहे. पहिल्यांदा विषय निवडणारा सदस्य या आव्हानाचा निर्माता बनेल. कृपया सुरुवातीचा विषय बटण तुम्हीच दाबा.</i>"
-    await update.effective_message.reply_text(
-        instructions,
-        parse_mode=ParseMode.HTML,
-        reply_markup=battle_subject_keyboard(draft_id),
-    )
+    battle_state.set_draft_ephemeral_id(draft_id, user.id, ephemeral_id)
 
 
 async def battlepanel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
-    user = update.effective_user
-    if not message or not user or not private_only(update):
-        if message:
-            await message.reply_text("ही आज्ञा बॉटच्या वैयक्तिक संदेशात वापरा: /battlepanel @channelusername")
-        return
-    if not context.args:
+    if message:
         await message.reply_text(
-            "वापर: /battlepanel @channelusername\n\nचॅनेलमध्ये बॅटल पॅनेल लावण्यासाठी तुम्ही त्या चॅनेलचे प्रशासक असणे आणि बॉटला पोस्ट करण्याची परवानगी असणे आवश्यक आहे."
-        )
-        return
-    try:
-        channel = await context.bot.get_chat(context.args[0])
-        if channel.type != ChatType.CHANNEL:
-            await message.reply_text("दिलेला पत्ता टेलिग्राम चॅनेलचा नाही.")
-            return
-        actor = await context.bot.get_chat_member(channel.id, user.id)
-        if str(actor.status) not in {"administrator", "creator"}:
-            await message.reply_text("बॅटल पॅनेल लावण्यासाठी तुम्ही त्या चॅनेलचे प्रशासक असणे आवश्यक आहे.")
-            return
-        bot_user = await context.bot.get_me()
-        bot_member = await context.bot.get_chat_member(channel.id, bot_user.id)
-        if str(bot_member.status) not in {"administrator", "creator"} or not bool(
-            getattr(bot_member, "can_post_messages", str(bot_member.status) == "creator")
-        ):
-            await message.reply_text("प्रथम बॉटला चॅनेलमध्ये प्रशासक करा आणि संदेश पाठवण्याची परवानगी द्या.")
-            return
-        await context.bot.send_message(
-            chat_id=channel.id,
-            text=(
-                "╭━━━ <b>एमपीएससी कट्टा · बॅटल एरिना</b> ━━━╮\n"
-                "⚔️ <b>तुमच्या ज्ञानाची स्पर्धा करा!</b>\n\n"
-                "खालील बटण दाबून विषय, प्रत्येक प्रश्नाचा वेळ (३० / ४५ / ६० सेकंद) आणि ५ / १० / १५ प्रश्न निवडा. चॅनेलमधील दुसरा सदस्य फक्त खुले आव्हान स्वीकारेल.\n"
-                "प्रत्येक खेळाडूला स्वतंत्र private प्रश्नपत्रिका, स्वतंत्र timer आणि progress मिळेल. स्वीकारल्यानंतर challenger च्या confirm वर सामना सुरू होईल."
-            ),
-            parse_mode=ParseMode.HTML,
-            reply_markup=battle_panel_keyboard(channel.id),
-        )
-        await message.reply_text("✅ या चॅनेलमध्ये बॅटल पॅनेल लावले आहे.")
-    except TelegramError as exc:
-        logger.info("बॅटल पॅनेल तयार करता आले नाही: %s", exc)
-        await message.reply_text(
-            "चॅनेल उघडता आले नाही. चॅनेलचा username तपासा आणि बॉटला प्रशासक म्हणून जोडा."
+            "Battle Arena फक्त group/supergroup मध्ये चालतो. "
+            "Channel मध्ये per-member ephemeral player screens उपलब्ध नाहीत."
         )
 
 
