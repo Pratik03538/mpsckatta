@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from telegram_bot.storage import BotState, quiz_duration_seconds
@@ -70,7 +71,7 @@ class BotStateTests(unittest.TestCase):
 
     def test_expired_deadline_rejects_late_answer_and_auto_submits_once(self):
         sid = self.state.create_session(123, 456, "history", ["q1", "q2"], duration_seconds=90)
-        with sqlite3.connect(self.db_path) as con:
+        with closing(sqlite3.connect(self.db_path)) as con, con:
             con.execute("UPDATE quiz_sessions SET deadline_at=? WHERE session_id=?", (time.time() - 1, sid))
 
         self.assertFalse(self.state.record_answer(sid, 123, 0, "A", True))
@@ -114,7 +115,7 @@ class BotStateTests(unittest.TestCase):
 
     def test_legacy_state_database_is_migrated_without_losing_answers(self):
         legacy = Path(self.tmp.name) / "legacy.sqlite3"
-        with sqlite3.connect(legacy) as con:
+        with closing(sqlite3.connect(legacy)) as con, con:
             con.executescript(
                 """
                 CREATE TABLE bot_users (
