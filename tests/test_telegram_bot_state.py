@@ -55,6 +55,52 @@ class BotStateTests(unittest.TestCase):
         self.assertEqual(reopened.progress(123)["total_correct"], 1)
         self.assertEqual(reopened.session_summary(sid, 123)["score"], 1)
 
+    def test_answering_each_question_advances_and_final_answer_submits(self):
+        sid = self.state.create_session(
+            123, 456, "history", ["q1", "q2", "q3"], duration_seconds=180
+        )
+
+        self.assertTrue(self.state.record_answer(sid, 123, 0, "A", True))
+        first_advance = self.state.advance(sid, 123)
+        self.assertEqual(first_advance["current_index"], 1)
+
+        self.assertTrue(self.state.record_answer(sid, 123, 1, "B", False))
+        second_advance = self.state.advance(sid, 123)
+        self.assertEqual(second_advance["current_index"], 2)
+
+        self.assertTrue(self.state.record_answer(sid, 123, 2, "C", True))
+        completed = self.state.session(sid, 123)
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(completed["finish_reason"], "all_answered")
+
+        summary = self.state.session_summary(sid, 123)
+        self.assertEqual(summary["total"], 3)
+        self.assertEqual(summary["correct"], 2)
+        self.assertEqual(summary["incorrect"], 1)
+        self.assertEqual(summary["unanswered"], 0)
+
+    def test_submitted_quiz_retains_question_level_answers_for_review(self):
+        sid = self.state.create_session(
+            123, 456, "history", ["q1", "q2", "q3"], duration_seconds=180
+        )
+        self.assertTrue(self.state.record_answer(sid, 123, 0, "B", True))
+        self.assertTrue(self.state.record_answer(sid, 123, 1, "D", False))
+        summary = self.state.submit_session(sid, 123, "manual")
+
+        self.assertEqual(summary["total"], 3)
+        self.assertEqual(summary["attempted"], 2)
+        self.assertEqual(summary["correct"], 1)
+        self.assertEqual(summary["incorrect"], 1)
+        self.assertEqual(summary["unanswered"], 1)
+
+        first = self.state.session_question(sid, 0)
+        second = self.state.session_question(sid, 1)
+        third = self.state.session_question(sid, 2)
+        self.assertEqual((first["selected_option_key"], first["is_correct"]), ("B", 1))
+        self.assertEqual((second["selected_option_key"], second["is_correct"]), ("D", 0))
+        self.assertIsNone(third["selected_option_key"])
+        self.assertIsNone(third["is_correct"])
+
     def test_manual_submission_preserves_unanswered_and_is_idempotent(self):
         sid = self.state.create_session(123, 456, "history", ["q1", "q2", "q3"], duration_seconds=300)
         self.assertTrue(self.state.record_answer(sid, 123, 0, "A", False))
