@@ -95,6 +95,11 @@ class BattleState:
                     correct_count INTEGER NOT NULL DEFAULT 0,
                     total_time_ms INTEGER NOT NULL DEFAULT 0,
                     finished_at REAL,
+                    current_index INTEGER NOT NULL DEFAULT 0,
+                    question_started_at REAL,
+                    question_deadline_at REAL,
+                    message_id INTEGER,
+                    private_ready INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(challenge_id, user_id)
                 );
 
@@ -130,6 +135,16 @@ class BattleState:
                 con.execute(
                     "ALTER TABLE battle_drafts ADD COLUMN anonymous_creator INTEGER NOT NULL DEFAULT 0"
                 )
+            player_columns = {str(row["name"]) for row in con.execute("PRAGMA table_info(battle_players)").fetchall()}
+            migrations = {"current_index":"INTEGER NOT NULL DEFAULT 0", "question_started_at":"REAL", "question_deadline_at":"REAL", "message_id":"INTEGER", "private_ready":"INTEGER NOT NULL DEFAULT 0"}
+            for column, definition in migrations.items():
+                if column not in player_columns:
+                    con.execute(f"ALTER TABLE battle_players ADD COLUMN {column} {definition}")
+            con.execute("""UPDATE battle_players SET
+                current_index=COALESCE((SELECT current_index FROM battle_challenges c WHERE c.challenge_id=battle_players.challenge_id),0),
+                question_started_at=COALESCE(question_started_at,(SELECT question_started_at FROM battle_challenges c WHERE c.challenge_id=battle_players.challenge_id)),
+                question_deadline_at=COALESCE(question_deadline_at,(SELECT question_deadline_at FROM battle_challenges c WHERE c.challenge_id=battle_players.challenge_id))
+                WHERE status='active'""")
 
     @staticmethod
     def _id() -> str:
@@ -238,83 +253,41 @@ class BattleState:
             )
             return cur.rowcount == 1
 
-    def create_challenge(
-        self,
-        draft_id: str,
-        creator_id: int,
-        question_ids: list[str],
-        question_count: int,
-        now: float | None = None,
-    ) -> str:
+    def create_challenge(self, draft_id: str, creator_id: int, question_ids: list[str], question_count: int, now: float | None = None) -> str:
         timestamp = time.time() if now is None else float(now)
-        count = int(question_count)
-        ids = [str(item) for item in question_ids]
+        count, ids = int(question_count), [str(item) for item in question_ids]
         if count not in ALLOWED_LENGTHS:
             raise BattleError("या चाचणीसाठी प्रश्नांची संख्या उपलब्ध नाही.")
         if len(ids) != count or len(set(ids)) != count:
             raise BattleError("प्रश्नसंचात पुरेसे वेगवेगळे प्रश्न उपलब्ध नाहीत.")
-
         challenge_id = self._id()
         with self._connect() as con:
-            draft = con.execute(
-                """SELECT * FROM battle_drafts
-                   WHERE draft_id=? AND creator_id=? AND status='choose_length'
-                     AND expires_at>=?""",
-                (draft_id, int(creator_id), timestamp),
-            ).fetchone()
+            draft = con.execute("""SELECT * FROM battle_drafts WHERE draft_id=? AND creator_id=? AND status='choose_length' AND expires_at>=?""", (draft_id, int(creator_id), timestamp)).fetchone()
             if not draft:
                 raise BattleError("आव्हान तयार करण्याची वेळ संपली आहे. पुन्हा प्रयत्न करा.")
-
-            con.execute(
-                """INSERT INTO battle_challenges
-                   (challenge_id,chat_id,chat_type,creator_id,creator_name,subject_slug,
-                    question_ids_json,question_count,status,created_at,question_seconds)
-                   VALUES(?,?,?,?,?,?,?,?,'pending',?,?)""",
-                (
-                    challenge_id,
-                    int(draft["chat_id"]),
-                    str(draft["chat_type"]),
-                    int(draft["creator_id"]),
-                    str(draft["creator_name"]),
-                    draft["subject_slug"],
-                    json.dumps(ids, ensure_ascii=False),
-                    count,
-                    timestamp,
-                    int(draft["question_seconds"]),
-                ),
-            )
-            con.execute("DELETE FROM battle_drafts WHERE draft_id=?", (draft_id,))
+            con.execute("""INSERT INTO battle_challenges
+                (challenge_id,chat_id,chat_type,creator_id,creator_name,subject_slug,question_ids_json,question_count,status,created_at,question_seconds)
+                VALUES(?,?,?,?,?,?,?,?,'pending',?,?)""",
+                (challenge_id,int(draft["chat_id"]),str(draft["chat_type"]),int(draft["creator_id"]),str(draft["creator_name"]),draft["subject_slug"],json.dumps(ids,ensure_ascii=False),count,timestamp,int(draft["question_seconds"])))
+            con.execute("""INSERT INTO battle_players(challenge_id,user_id,display_name,status,private_ready,current_index)
+                VALUES(?,?,?,'waiting',0,0)""",(challenge_id,int(draft["creator_id"]),str(draft["creator_name"])))
+            con.execute("DELETE FROM battle_drafts WHERE draft_id=?",(draft_id,))
         return challenge_id
 
     def pending_challenges(self) -> list[dict[str, Any]]:
         with self._connect() as con:
-            rows = con.execute(
-                """SELECT challenge_id,created_at FROM battle_challenges
-                   WHERE status='pending'"""
-            ).fetchall()
-        return [
-            {
-                "challenge_id": str(row["challenge_id"]),
-                "expires_at": float(row["created_at"]) + CHALLENGE_TTL_SECONDS,
-            }
-            for row in rows
-        ]
+            rows=con.execute("SELECT challenge_id,status,created_at,accepted_at FROM battle_challenges WHERE status IN ('pending','accepted')").fetchall()
+        return [{"challenge_id":str(r["challenge_id"]),"status":str(r["status"]),
+                 "expires_at":float(r["accepted_at"] if r["status"]=="accepted" else r["created_at"])+CHALLENGE_TTL_SECONDS} for r in rows]
 
-    def expire_pending_challenge(
-        self,
-        challenge_id: str,
-        now: float | None = None,
-    ) -> bool:
-        timestamp = time.time() if now is None else float(now)
+    def expire_pending_challenge(self, challenge_id: str, now: float | None = None) -> bool:
+        timestamp=time.time() if now is None else float(now)
         with self._connect() as con:
-            cur = con.execute(
-                """UPDATE battle_challenges
-                   SET status='expired',finished_at=?
-                   WHERE challenge_id=? AND status='pending'
-                     AND created_at + ? <= ?""",
-                (timestamp, challenge_id, CHALLENGE_TTL_SECONDS, timestamp),
-            )
-            return cur.rowcount == 1
+            cur=con.execute("""UPDATE battle_challenges SET status='expired',finished_at=?
+                WHERE challenge_id=? AND ((status='pending' AND created_at+?<=?)
+                OR (status='accepted' AND accepted_at+?<=?))""",
+                (timestamp,challenge_id,CHALLENGE_TTL_SECONDS,timestamp,CHALLENGE_TTL_SECONDS,timestamp))
+            return cur.rowcount==1
 
     def set_message_id(self, challenge_id: str, message_id: int) -> bool:
         with self._connect() as con:
@@ -324,77 +297,65 @@ class BattleState:
             )
             return cur.rowcount == 1
 
-    def cancel_challenge(
-        self,
-        challenge_id: str,
-        creator_id: int,
-        now: float | None = None,
-    ) -> bool:
-        timestamp = time.time() if now is None else float(now)
+    def cancel_challenge(self, challenge_id: str, creator_id: int, now: float | None = None) -> bool:
+        timestamp=time.time() if now is None else float(now)
         with self._connect() as con:
-            cur = con.execute(
-                """UPDATE battle_challenges SET status='cancelled',finished_at=?
-                   WHERE challenge_id=? AND creator_id=? AND status='pending'""",
-                (timestamp, challenge_id, int(creator_id)),
-            )
-            return cur.rowcount == 1
+            cur=con.execute("""UPDATE battle_challenges SET status='cancelled',finished_at=?
+                WHERE challenge_id=? AND creator_id=? AND status IN ('pending','accepted')""",
+                (timestamp,challenge_id,int(creator_id)))
+            return cur.rowcount==1
 
-    def accept_challenge(
-        self,
-        challenge_id: str,
-        opponent_id: int,
-        opponent_name: str,
-        now: float | None = None,
-    ) -> dict[str, Any]:
-        timestamp = time.time() if now is None else float(now)
+    def accept_challenge(self, challenge_id: str, opponent_id: int, opponent_name: str, now: float | None = None) -> dict[str, Any]:
+        timestamp=time.time() if now is None else float(now)
         with self._connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            battle = con.execute(
-                "SELECT * FROM battle_challenges WHERE challenge_id=?",
-                (challenge_id,),
-            ).fetchone()
-            if not battle:
-                return {"accepted": False, "reason": "missing"}
-            if int(battle["creator_id"]) == int(opponent_id):
-                return {"accepted": False, "reason": "self"}
-            if battle["status"] != "pending":
-                return {"accepted": False, "reason": str(battle["status"])}
-            if timestamp - float(battle["created_at"]) > CHALLENGE_TTL_SECONDS:
-                con.execute(
-                    "UPDATE battle_challenges SET status='expired',finished_at=? WHERE challenge_id=?",
-                    (timestamp, challenge_id),
-                )
-                return {"accepted": False, "reason": "expired"}
+            battle=con.execute("SELECT * FROM battle_challenges WHERE challenge_id=?",(challenge_id,)).fetchone()
+            if not battle: return {"accepted":False,"reason":"missing"}
+            if int(battle["creator_id"])==int(opponent_id): return {"accepted":False,"reason":"self"}
+            if battle["status"]!="pending": return {"accepted":False,"reason":str(battle["status"])}
+            if timestamp-float(battle["created_at"])>CHALLENGE_TTL_SECONDS:
+                con.execute("UPDATE battle_challenges SET status='expired',finished_at=? WHERE challenge_id=?",(timestamp,challenge_id))
+                return {"accepted":False,"reason":"expired"}
+            con.execute("""UPDATE battle_challenges SET opponent_id=?,opponent_name=?,status='accepted',accepted_at=?
+                WHERE challenge_id=? AND status='pending'""",(int(opponent_id),str(opponent_name)[:80],timestamp,challenge_id))
+            con.execute("""INSERT INTO battle_players(challenge_id,user_id,display_name,status,private_ready,current_index)
+                VALUES(?,?,?,'waiting',0,0)""",(challenge_id,int(opponent_id),str(opponent_name)[:80]))
+            return {"accepted":True,"status":"accepted","waiting_for_creator":True}
 
-            con.execute(
-                """UPDATE battle_challenges
-                   SET opponent_id=?,opponent_name=?,status='active',accepted_at=?,
-                       started_at=?,question_started_at=?,question_deadline_at=?
-                   WHERE challenge_id=? AND status='pending'""",
-                (
-                    int(opponent_id),
-                    str(opponent_name)[:80],
-                    timestamp,
-                    timestamp,
-                    timestamp,
-                    timestamp + int(battle["question_seconds"]),
-                    challenge_id,
-                ),
-            )
-            con.execute(
-                """INSERT INTO battle_players
-                   (challenge_id,user_id,display_name,status)
-                   VALUES(?,?,?,'active'),(?,?,?,'active')""",
-                (
-                    challenge_id,
-                    int(battle["creator_id"]),
-                    str(battle["creator_name"]),
-                    challenge_id,
-                    int(opponent_id),
-                    str(opponent_name)[:80],
-                ),
-            )
-            return {"accepted": True, "status": "active", "current_index": 0}
+    def set_player_ready(self, challenge_id: str, user_id: int, ready: bool = True) -> bool:
+        with self._connect() as con:
+            cur=con.execute("UPDATE battle_players SET private_ready=? WHERE challenge_id=? AND user_id=?",
+                (int(bool(ready)),challenge_id,int(user_id)))
+            return cur.rowcount==1
+
+    def player(self, challenge_id: str, user_id: int) -> dict[str, Any] | None:
+        with self._connect() as con:
+            row=con.execute("SELECT * FROM battle_players WHERE challenge_id=? AND user_id=?",
+                (challenge_id,int(user_id))).fetchone()
+        return dict(row) if row else None
+
+    def set_player_message_id(self, challenge_id: str, user_id: int, message_id: int) -> bool:
+        with self._connect() as con:
+            cur=con.execute("UPDATE battle_players SET message_id=? WHERE challenge_id=? AND user_id=?",
+                (int(message_id),challenge_id,int(user_id)))
+            return cur.rowcount==1
+
+    def start_challenge(self, challenge_id: str, creator_id: int, now: float | None = None) -> dict[str, Any]:
+        timestamp=time.time() if now is None else float(now)
+        with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            battle=con.execute("SELECT * FROM battle_challenges WHERE challenge_id=?",(challenge_id,)).fetchone()
+            if not battle: return {"started":False,"reason":"missing"}
+            if int(battle["creator_id"])!=int(creator_id): return {"started":False,"reason":"not_creator"}
+            if battle["status"]!="accepted": return {"started":False,"reason":str(battle["status"])}
+            players=con.execute("SELECT user_id,private_ready FROM battle_players WHERE challenge_id=? ORDER BY rowid",(challenge_id,)).fetchall()
+            if len(players)!=2: return {"started":False,"reason":"players_missing"}
+            if not all(bool(p["private_ready"]) for p in players): return {"started":False,"reason":"not_ready"}
+            con.execute("UPDATE battle_challenges SET status='active',started_at=? WHERE challenge_id=? AND status='accepted'",(timestamp,challenge_id))
+            con.execute("""UPDATE battle_players SET status='active',current_index=0,question_started_at=?,
+                question_deadline_at=?,finished_at=NULL WHERE challenge_id=? AND status='waiting'""",
+                (timestamp,timestamp+int(battle["question_seconds"]),challenge_id))
+            return {"started":True,"status":"active","players":[int(p["user_id"]) for p in players]}
 
     def get_challenge(self, challenge_id: str) -> dict[str, Any] | None:
         with self._connect() as con:
@@ -424,7 +385,82 @@ class BattleState:
             ]
             return result
 
-    def active_challenges(self) -> list[dict[str, Any]]:
+
+    def record_player_answer(self, challenge_id: str, user_id: int, position: int, selected_key: str, is_correct: bool, now: float | None = None) -> dict[str, Any]:
+        timestamp=time.time() if now is None else float(now)
+        key=str(selected_key).upper()
+        if key not in {"A","B","C","D"}: return {"accepted":False,"reason":"invalid_option"}
+        with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            battle=con.execute("SELECT * FROM battle_challenges WHERE challenge_id=?",(challenge_id,)).fetchone()
+            if not battle or battle["status"]!="active": return {"accepted":False,"reason":str(battle["status"]) if battle else "missing"}
+            p=con.execute("SELECT * FROM battle_players WHERE challenge_id=? AND user_id=?",(challenge_id,int(user_id))).fetchone()
+            if not p: return {"accepted":False,"reason":"not_player"}
+            if p["status"]!="active": return {"accepted":False,"reason":"already_finished"}
+            pos=int(p["current_index"])
+            if int(position)!=pos: return {"accepted":False,"reason":"stale_question","current_index":pos}
+            if p["question_deadline_at"] is None or timestamp>=float(p["question_deadline_at"]): return {"accepted":False,"reason":"question_expired","current_index":pos}
+            ids=json.loads(battle["question_ids_json"])
+            elapsed=int(round(max(0.0,min(float(battle["question_seconds"]),timestamp-float(p["question_started_at"] or timestamp)))*1000))
+            try:
+                con.execute("""INSERT INTO battle_answers(challenge_id,user_id,position,question_id,selected_option_key,is_correct,answered_at,elapsed_ms)
+                    VALUES(?,?,?,?,?,?,?,?)""",(challenge_id,int(user_id),pos,str(ids[pos]),key,int(bool(is_correct)),timestamp,elapsed))
+            except sqlite3.IntegrityError:
+                return {"accepted":False,"reason":"duplicate"}
+            nxt=pos+1
+            if nxt>=int(battle["question_count"]):
+                con.execute("""UPDATE battle_players SET correct_count=correct_count+?,total_time_ms=total_time_ms+?,
+                    status='finished',finished_at=?,question_deadline_at=NULL WHERE challenge_id=? AND user_id=?""",
+                    (int(bool(is_correct)),elapsed,timestamp,challenge_id,int(user_id)))
+            else:
+                con.execute("""UPDATE battle_players SET correct_count=correct_count+?,total_time_ms=total_time_ms+?,
+                    current_index=?,question_started_at=?,question_deadline_at=? WHERE challenge_id=? AND user_id=?""",
+                    (int(bool(is_correct)),elapsed,nxt,timestamp,timestamp+int(battle["question_seconds"]),challenge_id,int(user_id)))
+            unfinished=con.execute("SELECT COUNT(*) FROM battle_players WHERE challenge_id=? AND status!='finished'",(challenge_id,)).fetchone()[0]
+            if int(unfinished)==0: self._finalize_locked(con,challenge_id,timestamp)
+            p2=con.execute("SELECT status,current_index FROM battle_players WHERE challenge_id=? AND user_id=?",(challenge_id,int(user_id))).fetchone()
+            match=con.execute("SELECT status FROM battle_challenges WHERE challenge_id=?",(challenge_id,)).fetchone()
+            return {"accepted":True,"status":str(match["status"]),"player_status":str(p2["status"]),"current_index":int(p2["current_index"])}
+
+    def advance_player_timeout(self, challenge_id: str, user_id: int, now: float | None = None) -> dict[str, Any]:
+        timestamp=time.time() if now is None else float(now)
+        with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            battle=con.execute("SELECT * FROM battle_challenges WHERE challenge_id=?",(challenge_id,)).fetchone()
+            if not battle or battle["status"]!="active": return {"advanced":False,"status":str(battle["status"]) if battle else "missing"}
+            p=con.execute("SELECT * FROM battle_players WHERE challenge_id=? AND user_id=?",(challenge_id,int(user_id))).fetchone()
+            if not p: return {"advanced":False,"status":"not_player"}
+            if p["status"]!="active": return {"advanced":False,"status":"finished"}
+            if p["question_deadline_at"] is None or timestamp<float(p["question_deadline_at"]): return {"advanced":False,"status":"active","reason":"not_due"}
+            pos=int(p["current_index"]); ids=json.loads(battle["question_ids_json"])
+            timeout=int(battle["question_seconds"])*1000
+            con.execute("""INSERT OR IGNORE INTO battle_answers(challenge_id,user_id,position,question_id,selected_option_key,is_correct,answered_at,elapsed_ms)
+                VALUES(?,?,?, ?,NULL,NULL,NULL,?)""",(challenge_id,int(user_id),pos,str(ids[pos]),timeout))
+            nxt=pos+1
+            if nxt>=int(battle["question_count"]):
+                con.execute("""UPDATE battle_players SET total_time_ms=total_time_ms+?,status='finished',
+                    finished_at=?,question_deadline_at=NULL WHERE challenge_id=? AND user_id=?""",
+                    (timeout,timestamp,challenge_id,int(user_id)))
+            else:
+                con.execute("""UPDATE battle_players SET total_time_ms=total_time_ms+?,current_index=?,
+                    question_started_at=?,question_deadline_at=? WHERE challenge_id=? AND user_id=?""",
+                    (timeout,nxt,timestamp,timestamp+int(battle["question_seconds"]),challenge_id,int(user_id)))
+            unfinished=con.execute("SELECT COUNT(*) FROM battle_players WHERE challenge_id=? AND status!='finished'",(challenge_id,)).fetchone()[0]
+            if int(unfinished)==0: self._finalize_locked(con,challenge_id,timestamp)
+            p2=con.execute("SELECT status,current_index FROM battle_players WHERE challenge_id=? AND user_id=?",(challenge_id,int(user_id))).fetchone()
+            match=con.execute("SELECT status FROM battle_challenges WHERE challenge_id=?",(challenge_id,)).fetchone()
+            return {"advanced":True,"status":str(match["status"]),"player_status":str(p2["status"]),"current_index":int(p2["current_index"])}
+
+    def answer_review_for_player(self, challenge_id: str, user_id: int, position: int) -> dict[str, Any] | None:
+        with self._connect() as con:
+            battle=con.execute("SELECT * FROM battle_challenges WHERE challenge_id=? AND status IN ('active','completed')",(challenge_id,)).fetchone()
+            player=con.execute("SELECT * FROM battle_players WHERE challenge_id=? AND user_id=? AND status='finished'",(challenge_id,int(user_id))).fetchone()
+            if not battle or not player or position<0 or position>=int(battle["question_count"]): return None
+            ids=json.loads(battle["question_ids_json"])
+            answer=con.execute("SELECT selected_option_key,is_correct,elapsed_ms FROM battle_answers WHERE challenge_id=? AND user_id=? AND position=?",(challenge_id,int(user_id),int(position))).fetchone()
+            return {"question_id":str(ids[int(position)]),"position":int(position),"question_count":int(battle["question_count"]),"player":dict(answer) if answer else None}
+
+    def active_challenges(self) -> list[dict[str, Any]]
         with self._connect() as con:
             rows = con.execute(
                 "SELECT challenge_id FROM battle_challenges WHERE status='active'"
@@ -463,231 +499,81 @@ class BattleState:
             (float(now), winner_id, reason, challenge_id),
         )
 
-    def record_answer(
-        self,
-        challenge_id: str,
-        user_id: int,
-        position: int,
-        selected_key: str,
-        is_correct: bool,
-        now: float | None = None,
-    ) -> dict[str, Any]:
-        timestamp = time.time() if now is None else float(now)
-        key = str(selected_key).upper()
-        if key not in {"A", "B", "C", "D"}:
-            return {"accepted": False, "reason": "invalid_option"}
+    def answer_review(
 
+    def record_player_answer(self, challenge_id: str, user_id: int, position: int, selected_key: str, is_correct: bool, now: float | None = None) -> dict[str, Any]:
+        timestamp=time.time() if now is None else float(now)
+        key=str(selected_key).upper()
+        if key not in {"A","B","C","D"}: return {"accepted":False,"reason":"invalid_option"}
         with self._connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            battle = con.execute(
-                "SELECT * FROM battle_challenges WHERE challenge_id=?",
-                (challenge_id,),
-            ).fetchone()
-            if not battle:
-                return {"accepted": False, "reason": "missing"}
-            if battle["status"] != "active":
-                return {"accepted": False, "reason": str(battle["status"])}
-            player = con.execute(
-                """SELECT * FROM battle_players
-                   WHERE challenge_id=? AND user_id=?""",
-                (challenge_id, int(user_id)),
-            ).fetchone()
-            if not player:
-                return {"accepted": False, "reason": "not_player"}
-            if player["status"] != "active":
-                return {"accepted": False, "reason": "already_finished"}
-            current = int(battle["current_index"])
-            if int(position) != current:
-                return {"accepted": False, "reason": "stale_question", "current_index": current}
-            if timestamp >= float(battle["question_deadline_at"]):
-                return {"accepted": False, "reason": "question_expired", "current_index": current}
-
-            question_ids = json.loads(battle["question_ids_json"])
-            question_id = str(question_ids[current])
-            elapsed_ms = int(
-                round(
-                    max(
-                        0.0,
-                        min(
-                            float(battle["question_seconds"]),
-                            timestamp - float(battle["question_started_at"]),
-                        ),
-                    )
-                    * 1000
-                )
-            )
+            battle=con.execute("SELECT * FROM battle_challenges WHERE challenge_id=?",(challenge_id,)).fetchone()
+            if not battle or battle["status"]!="active": return {"accepted":False,"reason":str(battle["status"]) if battle else "missing"}
+            p=con.execute("SELECT * FROM battle_players WHERE challenge_id=? AND user_id=?",(challenge_id,int(user_id))).fetchone()
+            if not p: return {"accepted":False,"reason":"not_player"}
+            if p["status"]!="active": return {"accepted":False,"reason":"already_finished"}
+            pos=int(p["current_index"])
+            if int(position)!=pos: return {"accepted":False,"reason":"stale_question","current_index":pos}
+            if p["question_deadline_at"] is None or timestamp>=float(p["question_deadline_at"]): return {"accepted":False,"reason":"question_expired","current_index":pos}
+            ids=json.loads(battle["question_ids_json"])
+            elapsed=int(round(max(0.0,min(float(battle["question_seconds"]),timestamp-float(p["question_started_at"] or timestamp)))*1000))
             try:
-                con.execute(
-                    """INSERT INTO battle_answers
-                       (challenge_id,user_id,position,question_id,selected_option_key,
-                        is_correct,answered_at,elapsed_ms)
-                       VALUES(?,?,?,?,?,?,?,?)""",
-                    (
-                        challenge_id,
-                        int(user_id),
-                        current,
-                        question_id,
-                        key,
-                        int(bool(is_correct)),
-                        timestamp,
-                        elapsed_ms,
-                    ),
-                )
+                con.execute("""INSERT INTO battle_answers(challenge_id,user_id,position,question_id,selected_option_key,is_correct,answered_at,elapsed_ms)
+                    VALUES(?,?,?,?,?,?,?,?)""",(challenge_id,int(user_id),pos,str(ids[pos]),key,int(bool(is_correct)),timestamp,elapsed))
             except sqlite3.IntegrityError:
-                return {"accepted": False, "reason": "duplicate"}
+                return {"accepted":False,"reason":"duplicate"}
+            nxt=pos+1
+            if nxt>=int(battle["question_count"]):
+                con.execute("""UPDATE battle_players SET correct_count=correct_count+?,total_time_ms=total_time_ms+?,
+                    status='finished',finished_at=?,question_deadline_at=NULL WHERE challenge_id=? AND user_id=?""",
+                    (int(bool(is_correct)),elapsed,timestamp,challenge_id,int(user_id)))
+            else:
+                con.execute("""UPDATE battle_players SET correct_count=correct_count+?,total_time_ms=total_time_ms+?,
+                    current_index=?,question_started_at=?,question_deadline_at=? WHERE challenge_id=? AND user_id=?""",
+                    (int(bool(is_correct)),elapsed,nxt,timestamp,timestamp+int(battle["question_seconds"]),challenge_id,int(user_id)))
+            unfinished=con.execute("SELECT COUNT(*) FROM battle_players WHERE challenge_id=? AND status!='finished'",(challenge_id,)).fetchone()[0]
+            if int(unfinished)==0: self._finalize_locked(con,challenge_id,timestamp)
+            p2=con.execute("SELECT status,current_index FROM battle_players WHERE challenge_id=? AND user_id=?",(challenge_id,int(user_id))).fetchone()
+            match=con.execute("SELECT status FROM battle_challenges WHERE challenge_id=?",(challenge_id,)).fetchone()
+            return {"accepted":True,"status":str(match["status"]),"player_status":str(p2["status"]),"current_index":int(p2["current_index"])}
 
-            con.execute(
-                """UPDATE battle_players
-                   SET correct_count=correct_count+?,total_time_ms=total_time_ms+?
-                   WHERE challenge_id=? AND user_id=?""",
-                (int(bool(is_correct)), elapsed_ms, challenge_id, int(user_id)),
-            )
-
-            if current == int(battle["question_count"]) - 1:
-                con.execute(
-                    """UPDATE battle_players SET status='finished',finished_at=?
-                       WHERE challenge_id=? AND user_id=?""",
-                    (timestamp, challenge_id, int(user_id)),
-                )
-
-            answered = int(
-                con.execute(
-                    """SELECT COUNT(*) FROM battle_answers
-                       WHERE challenge_id=? AND position=?""",
-                    (challenge_id, current),
-                ).fetchone()[0]
-            )
-            if answered == 2:
-                if current == int(battle["question_count"]) - 1:
-                    self._finalize_locked(con, challenge_id, timestamp)
-                else:
-                    next_index = current + 1
-                    con.execute(
-                        """UPDATE battle_challenges
-                           SET current_index=?,question_started_at=?,question_deadline_at=?
-                           WHERE challenge_id=? AND status='active'""",
-                        (
-                            next_index,
-                            timestamp,
-                            timestamp + int(battle["question_seconds"]),
-                            challenge_id,
-                        ),
-                    )
-
-            updated = con.execute(
-                "SELECT status,current_index FROM battle_challenges WHERE challenge_id=?",
-                (challenge_id,),
-            ).fetchone()
-            return {
-                "accepted": True,
-                "status": str(updated["status"]),
-                "current_index": int(updated["current_index"]),
-                "question_answered_count": answered,
-            }
-
-    def advance_expired_question(
-        self,
-        challenge_id: str,
-        now: float | None = None,
-    ) -> dict[str, Any]:
-        timestamp = time.time() if now is None else float(now)
+    def advance_player_timeout(self, challenge_id: str, user_id: int, now: float | None = None) -> dict[str, Any]:
+        timestamp=time.time() if now is None else float(now)
         with self._connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            battle = con.execute(
-                "SELECT * FROM battle_challenges WHERE challenge_id=?",
-                (challenge_id,),
-            ).fetchone()
-            if not battle or battle["status"] != "active":
-                return {"advanced": False, "status": str(battle["status"]) if battle else "missing"}
-            if timestamp < float(battle["question_deadline_at"]):
-                return {"advanced": False, "status": "active", "reason": "not_due"}
-
-            current = int(battle["current_index"])
-            question_ids = json.loads(battle["question_ids_json"])
-            players = con.execute(
-                "SELECT user_id,status FROM battle_players WHERE challenge_id=?",
-                (challenge_id,),
-            ).fetchall()
-            timeout_ms = int(battle["question_seconds"]) * 1000
-            for player in players:
-                user_id = int(player["user_id"])
-                exists = con.execute(
-                    """SELECT 1 FROM battle_answers
-                       WHERE challenge_id=? AND user_id=? AND position=?""",
-                    (challenge_id, user_id, current),
-                ).fetchone()
-                if exists:
-                    continue
-                con.execute(
-                    """INSERT INTO battle_answers
-                       (challenge_id,user_id,position,question_id,selected_option_key,
-                        is_correct,answered_at,elapsed_ms)
-                       VALUES(?,?,?,?,NULL,NULL,NULL,?)""",
-                    (challenge_id, user_id, current, str(question_ids[current]), timeout_ms),
-                )
-                con.execute(
-                    """UPDATE battle_players
-                       SET total_time_ms=total_time_ms+?
-                       WHERE challenge_id=? AND user_id=? AND status='active'""",
-                    (timeout_ms, challenge_id, user_id),
-                )
-
-            is_last = current >= int(battle["question_count"]) - 1
-            if is_last:
-                con.execute(
-                    """UPDATE battle_players SET status='finished',finished_at=?
-                       WHERE challenge_id=? AND status='active'""",
-                    (timestamp, challenge_id),
-                )
-                self._finalize_locked(con, challenge_id, timestamp)
+            battle=con.execute("SELECT * FROM battle_challenges WHERE challenge_id=?",(challenge_id,)).fetchone()
+            if not battle or battle["status"]!="active": return {"advanced":False,"status":str(battle["status"]) if battle else "missing"}
+            p=con.execute("SELECT * FROM battle_players WHERE challenge_id=? AND user_id=?",(challenge_id,int(user_id))).fetchone()
+            if not p: return {"advanced":False,"status":"not_player"}
+            if p["status"]!="active": return {"advanced":False,"status":"finished"}
+            if p["question_deadline_at"] is None or timestamp<float(p["question_deadline_at"]): return {"advanced":False,"status":"active","reason":"not_due"}
+            pos=int(p["current_index"]); ids=json.loads(battle["question_ids_json"])
+            timeout=int(battle["question_seconds"])*1000
+            con.execute("""INSERT OR IGNORE INTO battle_answers(challenge_id,user_id,position,question_id,selected_option_key,is_correct,answered_at,elapsed_ms)
+                VALUES(?,?,?, ?,NULL,NULL,NULL,?)""",(challenge_id,int(user_id),pos,str(ids[pos]),timeout))
+            nxt=pos+1
+            if nxt>=int(battle["question_count"]):
+                con.execute("""UPDATE battle_players SET total_time_ms=total_time_ms+?,status='finished',
+                    finished_at=?,question_deadline_at=NULL WHERE challenge_id=? AND user_id=?""",
+                    (timeout,timestamp,challenge_id,int(user_id)))
             else:
-                con.execute(
-                    """UPDATE battle_challenges
-                       SET current_index=?,question_started_at=?,question_deadline_at=?
-                       WHERE challenge_id=? AND status='active'""",
-                    (
-                        current + 1,
-                        timestamp,
-                        timestamp + int(battle["question_seconds"]),
-                        challenge_id,
-                    ),
-                )
+                con.execute("""UPDATE battle_players SET total_time_ms=total_time_ms+?,current_index=?,
+                    question_started_at=?,question_deadline_at=? WHERE challenge_id=? AND user_id=?""",
+                    (timeout,nxt,timestamp,timestamp+int(battle["question_seconds"]),challenge_id,int(user_id)))
+            unfinished=con.execute("SELECT COUNT(*) FROM battle_players WHERE challenge_id=? AND status!='finished'",(challenge_id,)).fetchone()[0]
+            if int(unfinished)==0: self._finalize_locked(con,challenge_id,timestamp)
+            p2=con.execute("SELECT status,current_index FROM battle_players WHERE challenge_id=? AND user_id=?",(challenge_id,int(user_id))).fetchone()
+            match=con.execute("SELECT status FROM battle_challenges WHERE challenge_id=?",(challenge_id,)).fetchone()
+            return {"advanced":True,"status":str(match["status"]),"player_status":str(p2["status"]),"current_index":int(p2["current_index"])}
 
-            updated = con.execute(
-                "SELECT status,current_index FROM battle_challenges WHERE challenge_id=?",
-                (challenge_id,),
-            ).fetchone()
-            return {
-                "advanced": True,
-                "status": str(updated["status"]),
-                "current_index": int(updated["current_index"]),
-            }
-
-    def answer_review(self, challenge_id: str, position: int) -> dict[str, Any] | None:
+    def answer_review_for_player(self, challenge_id: str, user_id: int, position: int) -> dict[str, Any] | None:
         with self._connect() as con:
-            battle = con.execute(
-                "SELECT * FROM battle_challenges WHERE challenge_id=? AND status='completed'",
-                (challenge_id,),
-            ).fetchone()
-            if not battle:
-                return None
-            if position < 0 or position >= int(battle["question_count"]):
-                return None
-            question_ids = json.loads(battle["question_ids_json"])
-            answers = con.execute(
-                """SELECT p.user_id,p.display_name,a.selected_option_key,a.is_correct,a.elapsed_ms
-                   FROM battle_players p
-                   LEFT JOIN battle_answers a
-                     ON a.challenge_id=p.challenge_id AND a.user_id=p.user_id AND a.position=?
-                   WHERE p.challenge_id=? ORDER BY p.rowid""",
-                (int(position), challenge_id),
-            ).fetchall()
-            return {
-                "question_id": str(question_ids[int(position)]),
-                "position": int(position),
-                "question_count": int(battle["question_count"]),
-                "players": [dict(row) for row in answers],
-            }
+            battle=con.execute("SELECT * FROM battle_challenges WHERE challenge_id=? AND status IN ('active','completed')",(challenge_id,)).fetchone()
+            player=con.execute("SELECT * FROM battle_players WHERE challenge_id=? AND user_id=? AND status='finished'",(challenge_id,int(user_id))).fetchone()
+            if not battle or not player or position<0 or position>=int(battle["question_count"]): return None
+            ids=json.loads(battle["question_ids_json"])
+            answer=con.execute("SELECT selected_option_key,is_correct,elapsed_ms FROM battle_answers WHERE challenge_id=? AND user_id=? AND position=?",(challenge_id,int(user_id),int(position))).fetchone()
+            return {"question_id":str(ids[int(position)]),"position":int(position),"question_count":int(battle["question_count"]),"player":dict(answer) if answer else None}
 
     def result(self, challenge_id: str) -> dict[str, Any] | None:
         battle = self.get_challenge(challenge_id)
