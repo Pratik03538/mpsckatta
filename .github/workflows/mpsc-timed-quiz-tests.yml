@@ -24,8 +24,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Compile bot modules
-        run: python -m py_compile telegram_bot/bot.py telegram_bot/storage.py telegram_bot/battle.py telegram_bot/battle_smoke_check.py
+        run: python -m py_compile telegram_bot/bot.py telegram_bot/storage.py telegram_bot/battle.py telegram_bot/ephemeral.py telegram_bot/battle_smoke_check.py
       - name: Test synchronized battle, scoring, time tie-break and tie rules
         run: python -m unittest discover -s tests -p "test_battle_system.py" -v
+      - name: Test Telegram group ephemeral message compatibility
+        run: python -m unittest discover -s tests -p "test_ephemeral_messages.py" -v
       - name: Test timer, submission and progress persistence
         run: python -m unittest discover -s tests -p "test_telegram_bot_state.py" -v

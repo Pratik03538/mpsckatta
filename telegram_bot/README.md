@@ -77,40 +77,44 @@ python telegram_bot\bot.py
 डेटाबेसची रचना आणि योग्य पर्यायांशी असलेले संदर्भ तपासलेले आहेत. मात्र या तपासणीवरून प्रत्येक प्रश्नाचे उत्तर MPSC च्या अधिकृत अंतिम उत्तरतालिकेशी पडताळले आहे, असे समजू नये. अभ्यासासाठी वापरण्यापूर्वी महत्त्वाची उत्तरे अधिकृत उत्तरतालिकेशी तपासा.
 
 
-## बॅटल एरिना — खुले आव्हान आणि स्वतंत्र खाजगी सामना
+## बॅटल एरिना — ग्रुपमध्ये Open Challenge आणि खाजगी player screens
 
-ग्रुप किंवा चॅनेलमध्ये फक्त Open Challenge कार्ड आणि सामन्याची स्थिती दिसते. प्रश्न, पर्याय, timer, progress, वैयक्तिक निकाल आणि उत्तरांचा आढावा प्रत्येक खेळाडूच्या स्वतंत्र Telegram private chat मध्ये दिसतो.
+Battle Arena पूर्णपणे त्याच Telegram group/supergroup मध्ये चालतो. प्रत्येक खेळाडूची ephemeral question screen, timer, progress, result आणि answer review फक्त त्या खेळाडूला दिसतात; group मधील इतरांना ते दिसत नाहीत. कोणत्याही खेळाडूला bot चा private chat उघडण्याची किंवा `/start` करण्याची गरज नाही.
 
 ### सामना सुरू करण्याचा flow
 
-१. सदस्य ग्रुपमध्ये `/battle` किंवा चॅनेल पॅनेल वापरून आव्हान तयार करतो.
-२. Challenger विषय, प्रत्येक प्रश्नासाठी ३० / ४५ / ६० सेकंद आणि ५ / १० / १५ प्रश्न निवडतो.
-३. Challenger च्या private feed मध्ये “Challenge sent” दिसते; ग्रुपमधील इतरांना Open Challenge कार्ड आणि Accept बटण दिसते.
+१. Group मध्ये सदस्य `/battle` वापरतो.
+२. Bot ला त्या group मध्ये administrator असणे आवश्यक आहे. तोच member विषय, प्रत्येक प्रश्नासाठी ३० / ४५ / ६० सेकंद आणि ५ / १० / १५ प्रश्न निवडतो. हा selector फक्त त्यालाच group मध्ये ephemeral स्वरूपात दिसतो.
+३. त्याच्या screen वर “Challenge sent” दिसते. इतर सदस्यांना group मध्ये Open Challenge card आणि Accept button दिसतो.
 ४. दुसरा सदस्य फक्त **Open Challenge स्वीकारा** दाबतो. त्याला settings बदलता येत नाहीत.
-५. स्वीकारल्यानंतर challenger च्या private chat मध्ये **सामना सुरू करा** confirmation येते. Opponent challenger च्या confirmation ची वाट पाहतो.
-६. दोन्ही खेळाडूंनी bot ला private मध्ये `/start` केलेले असणे आवश्यक आहे. दोघांचे private chat तयार झाल्यावरच challenger confirm करू शकतो.
-७. Challenger confirm केल्यावर दोघांना स्वतंत्र private question screen पाठवली जाते.
+५. स्वीकारल्यानंतर challenger ला त्याच group मध्ये फक्त त्यालाच दिसणारे **सामना सुरू करा** confirmation मिळते. Opponent ला त्याच group मध्ये waiting screen दिसते.
+६. Challenger confirm केल्यावर दोघांना त्याच group मध्ये वेगवेगळ्या private-to-player ephemeral question screens मिळतात.
 
 ### स्वतंत्र प्रश्नपत्रिका आणि timer
 
-- दोघांना प्रश्नांचा एकच निवडलेला संच आणि क्रम मिळतो; पण त्यांचे Telegram message, progress, current question आणि timer वेगळे असतात.
-- एखाद्या खेळाडूने उत्तर दिले की त्याचा पुढचा प्रश्न ताबडतोब सुरू होतो. Opponent ने उत्तर दिले नाही तरी त्याची चाचणी थांबत नाही.
-- प्रत्येक खेळाडूच्या प्रत्येक प्रश्नासाठी पूर्ण ३० / ४५ / ६० सेकंद स्वतंत्रपणे सुरू होतात. एका खेळाडूच्या उत्तरामुळे दुसऱ्याची वेळ बदलत नाही.
-- एखाद्याचा प्रश्न timeout झाला तर फक्त त्याच खेळाडूची unanswered entry नोंदते आणि त्याचा पुढचा प्रश्न सुरू होतो.
-- एका खेळाडूने संपूर्ण test submit केली तरी दुसऱ्याची test चालू राहते. अंतिम सामना-निकाल दोघे पूर्ण झाल्यावरच ठरतो.
-- Bot restart झाल्यावर प्रत्येक active player चा स्वतःचा current question आणि deadline जतन राहतो.
+- दोघांना प्रश्नांचा समान संच आणि समान क्रम मिळतो; पण त्यांचे current question, message, timer आणि progress स्वतंत्र असतात.
+- एखाद्या खेळाडूने उत्तर दिले की त्याचा पुढचा प्रश्न लगेच सुरू होतो. Opponent ने उत्तर दिले नाही तरी त्याची test थांबत नाही.
+- प्रत्येक खेळाडूच्या प्रत्येक प्रश्नासाठी निवडलेली पूर्ण ३० / ४५ / ६० सेकंदांची मर्यादा स्वतंत्रपणे लागू होते.
+- एखाद्या खेळाडूचा प्रश्न timeout झाला तर फक्त त्याच खेळाडूची unanswered entry नोंदते आणि त्याचा पुढचा प्रश्न सुरू होतो.
+- एका खेळाडूने test पूर्ण केली तरी दुसऱ्याची test चालू राहते. अंतिम winner दोघांची test पूर्ण झाल्यावरच ठरतो.
+- Bot restart झाल्यावर active player चा current question आणि deadline डेटाबेसमध्ये जतन राहतात. Ephemeral screen client restart किंवा offline स्थितीत दिसली नाही तर group मध्ये `/bresume` वापरून ती पुन्हा उघडा.
 
-### निकाल आणि उत्तरांचा खाजगी आढावा
+### उत्तरांचा खाजगी आढावा
 
-- प्रत्येक खेळाडूला त्याचा वैयक्तिक निकाल private bot chat मध्ये मिळतो. दुसरा खेळाडू अजून खेळत असल्यास “तुमची सबमिशन पूर्ण; प्रतिस्पर्धी खेळत आहे” असे दिसते.
-- **माझी उत्तरे आणि स्पष्टीकरण** फक्त स्वतःची सबमिशन पूर्ण केलेल्या खेळाडूला दिसते.
-- उत्तरांचा आढावा फक्त त्या user च्या private message मध्ये edit होतो. Group/channel challenge card कधीही answer review screen मध्ये बदलत नाही.
-- ग्रुपमध्ये फक्त Open Challenge, accepted/waiting/started स्थिती आणि शेवटी score summary दिसते; कोणाचाही answer review किंवा correct option group मध्ये पोस्ट होत नाही.
-- गुण समान असल्यास कमी एकूण उत्तरवेळ जिंकतो. दोन्ही समान असल्यास सामना tie होतो.
+- प्रत्येक खेळाडूला त्याचा वैयक्तिक result त्याच group मध्ये ephemeral स्वरूपात दिसतो.
+- **माझी उत्तरे आणि स्पष्टीकरण** फक्त स्वतःची test पूर्ण केलेल्या खेळाडूला दिसते.
+- Answer review फक्त त्या user च्या ephemeral group message वर edit होतो. Public challenge card किंवा दुसऱ्या खेळाडूची screen कधीही review मध्ये बदलत नाही.
+- दोघे पूर्ण झाल्यानंतरच public group card वर अंतिम score/winner summary दिसते; individual answers तिथे पोस्ट होत नाहीत.
+
+### Group setup
+
+१. Bot ला group मध्ये administrator करा.
+२. Bot ला group मधून काढू नका; live timer आणि ephemeral messages साठी त्याची admin membership आवश्यक आहे.
+३. `/battle` वापरून challenge सुरू करा. Channel battle सध्या उपलब्ध नाही; हा flow group/supergroup साठी आहे.
 
 ### अनामिक प्रशासक
 
-Telegram anonymous admin संदेशात मानवी user ID देत नाही. त्यामुळे anonymous `/battle` draft मध्ये पहिल्यांदा subject button दाबणारा वास्तविक सदस्य challenger म्हणून claim करतो. ज्याने आव्हान सुरू केले त्यानेच सर्वप्रथम तो button दाबावा.
+Telegram anonymous admin ची वैयक्तिक user ID देत नाही. त्यामुळे anonymous admin `/battle` वापरल्यास group मध्ये **आव्हान configure करा** claim button दिसेल. पहिला claim करणारा सदस्य challenger बनेल; त्यानंतर selector फक्त त्यालाच ephemeral screen म्हणून दिसेल.
 
 ## ग्रुप आणि चॅनेलची प्राथमिक चाचणी
 
