@@ -11,3 +11,14 @@ venv/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local normalized MPSC database and generated validation artifacts
+database/normalized/mpsc_student_ready_22965.db
+database/normalized/mpsc_student_ready_22965.db-*
+database/normalized/mpsc_student_ready_22965.validation.json
+database/normalized/mpsc_student_ready_22965.db.sha256
+
+# Telegram bot local credentials and user state
+telegram_bot/.env
+telegram_bot/data/
+telegram_bot/*.log
