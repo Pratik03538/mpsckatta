@@ -16,6 +16,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 
 from storage import BankError, BotState, QuestionBank, quiz_duration_seconds
+from ephemeral import edit_group_ephemeral, send_group_ephemeral
 from battle import (
     ALLOWED_QUESTION_SECONDS,
     BattleError,
@@ -540,44 +541,48 @@ def battle_time_keyboard(draft_id: str) -> InlineKeyboardMarkup:
     ])
 
 
-def battle_invite_keyboard(challenge_id: str, bot_url: str | None = None) -> InlineKeyboardMarkup:
-    rows = [
+def battle_invite_keyboard(challenge_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
         [InlineKeyboardButton("🤝 Open Challenge स्वीकारा", callback_data=f"bacc:{challenge_id}")],
         [InlineKeyboardButton("✖️ आव्हान रद्द करा", callback_data=f"bcancel:{challenge_id}")],
-    ]
-    if bot_url:
-        rows.append([InlineKeyboardButton("🤖 Challenger: बॉट उघडा", url=bot_url)])
-    return InlineKeyboardMarkup(rows)
+    ])
 
 
-def battle_answer_keyboard(challenge_id: str, position: int) -> InlineKeyboardMarkup:
+def battle_answer_keyboard(challenge_id: str, position: int, nonce: str) -> InlineKeyboardMarkup:
+    prefix = f"bans:{challenge_id}:{position}:{nonce}"
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("अ", callback_data=f"bans:{challenge_id}:{position}:A"),
-            InlineKeyboardButton("ब", callback_data=f"bans:{challenge_id}:{position}:B"),
+            InlineKeyboardButton("अ", callback_data=f"{prefix}:A"),
+            InlineKeyboardButton("ब", callback_data=f"{prefix}:B"),
         ],
         [
-            InlineKeyboardButton("क", callback_data=f"bans:{challenge_id}:{position}:C"),
-            InlineKeyboardButton("ड", callback_data=f"bans:{challenge_id}:{position}:D"),
+            InlineKeyboardButton("क", callback_data=f"{prefix}:C"),
+            InlineKeyboardButton("ड", callback_data=f"{prefix}:D"),
         ],
     ])
 
 
-def battle_review_keyboard(challenge_id: str, position: int, total: int) -> InlineKeyboardMarkup:
+def battle_review_keyboard(challenge_id: str, position: int, total: int, nonce: str) -> InlineKeyboardMarkup:
     nav = []
     if position > 0:
-        nav.append(InlineKeyboardButton(
-            "⬅️ मागचा प्रश्न",
-            callback_data=f"brev:{challenge_id}:{position - 1}",
-        ))
+        nav.append(InlineKeyboardButton("⬅️ मागचा प्रश्न", callback_data=f"brev:{challenge_id}:{position - 1}:{nonce}"))
     if position + 1 < total:
-        nav.append(InlineKeyboardButton(
-            "पुढचा प्रश्न ➡️",
-            callback_data=f"brev:{challenge_id}:{position + 1}",
-        ))
+        nav.append(InlineKeyboardButton("पुढचा प्रश्न ➡️", callback_data=f"brev:{challenge_id}:{position + 1}:{nonce}"))
     rows = [nav] if nav else []
-    rows.append([InlineKeyboardButton("↩️ निकालाकडे परत जा", callback_data=f"bresult:{challenge_id}")])
+    rows.append([InlineKeyboardButton("↩️ निकालाकडे परत जा", callback_data=f"bresult:{challenge_id}:{nonce}")])
     return InlineKeyboardMarkup(rows)
+
+
+def battle_confirm_keyboard(challenge_id: str, nonce: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        "🚀 सामना सुरू करा", callback_data=f"bconfirm:{challenge_id}:{nonce}"
+    )]])
+
+
+def battle_player_result_keyboard(challenge_id: str, nonce: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        "📖 माझी उत्तरे आणि स्पष्टीकरण", callback_data=f"brev:{challenge_id}:0:{nonce}"
+    )]])
 
 
 def format_battle_time(milliseconds: int) -> str:
@@ -598,27 +603,14 @@ def render_battle_invite(challenge: dict[str, Any]) -> str:
     creator = esc(challenge["creator_name"])
     return (
         "╭━━━ <b>एमपीएससी कट्टा · बॅटल एरिना</b> ━━━╮\n"
-        "⚔️ <b>नवीन ज्ञानयुद्धाचे आव्हान!</b>\n\n"
-        f"👤 आव्हान देणारा: <b>{creator}</b>\n"
+        "⚔️ <b>नवीन Open Challenge!</b>\n\n"
+        f"👤 Challenger: <b>{creator}</b>\n"
         f"📚 विषय: <b>{esc(subject)}</b>\n"
         f"🧩 प्रश्न: <b>{count}</b>\n"
         f"⏱ प्रत्येक प्रश्नासाठी वेळ: <b>{marathi_number(challenge.get('question_seconds', QUESTION_SECONDS))} सेकंद</b>\n\n"
-        "दुसऱ्या सदस्याने आव्हान स्वीकारल्यानंतर challenger confirm करेल. दोन्ही खेळाडूंचे प्रश्न आणि timer स्वतंत्र private chat मध्ये सुरू होतील.\n"
+        "दुसऱ्या सदस्याने फक्त Accept करायचे आहे. स्वीकारल्यानंतर challenger ला याच ग्रुपमध्ये Start confirmation मिळेल.\n"
         "पहिला स्वीकारणारा प्रतिस्पर्धी बनेल. आव्हान १० मिनिटांत स्वीकारले नाही तर ते संपेल."
     )
-
-
-def battle_confirm_keyboard(challenge_id: str, bot_url: str | None = None) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton("🚀 सामना सुरू करा", callback_data=f"bconfirm:{challenge_id}")]]
-    if bot_url:
-        rows.append([InlineKeyboardButton("🤖 दोन्ही खेळाडू: बॉट उघडा", url=bot_url)])
-    return InlineKeyboardMarkup(rows)
-
-
-def battle_private_result_keyboard(challenge_id: str, total: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📖 माझी उत्तरे आणि स्पष्टीकरण", callback_data=f"brev:{challenge_id}:0")],
-    ])
 
 
 def render_battle_player_question(challenge_id: str, user_id: int) -> tuple[str, InlineKeyboardMarkup] | None:
@@ -632,6 +624,7 @@ def render_battle_player_question(challenge_id: str, user_id: int) -> tuple[str,
     if not row:
         raise BattleError("प्रश्नसंचात हा प्रश्न सापडला नाही.")
     remaining = max(0, math.ceil(float(player["question_deadline_at"] or time.time()) - time.time()))
+    nonce = str(player.get("screen_nonce") or battle_state.rotate_player_screen_nonce(challenge_id, user_id) or "")
     subject = row.get("subject_name_mr") or subject_title(battle.get("subject_slug"))
     timer = f"⏱ <b>तुमच्यासाठी उरलेला वेळ: {marathi_number(remaining)} सेकंद</b>"
     if remaining <= 10:
@@ -645,9 +638,9 @@ def render_battle_player_question(challenge_id: str, user_id: int) -> tuple[str,
         timer, "━━━━━━━━━━━━━━━━━━━━",
         esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or "हा प्रश्न उपलब्ध नाही."), 1150)),
         "", option_lines(row), "",
-        "<i>हे तुमचे स्वतंत्र स्क्रीन आहे. तुम्ही उत्तर दिल्यावर तुमचा पुढचा प्रश्न लगेच सुरू होईल; प्रतिस्पर्ध्याच्या उत्तराची वाट पाहावी लागणार नाही.</i>",
+        "<i>हा प्रश्न फक्त तुम्हाला दिसतो. तुम्ही उत्तर दिल्यावर तुमचा पुढचा प्रश्न लगेच सुरू होतो; प्रतिस्पर्ध्याची वाट पाहावी लागत नाही.</i>",
     ]
-    return "\n".join(lines), battle_answer_keyboard(challenge_id, position)
+    return "\n".join(lines), battle_answer_keyboard(challenge_id, position, nonce)
 
 
 def render_battle_player_result(challenge_id: str, user_id: int) -> tuple[str, InlineKeyboardMarkup] | None:
@@ -656,6 +649,7 @@ def render_battle_player_result(challenge_id: str, user_id: int) -> tuple[str, I
     player = battle_state.player(challenge_id, user_id)
     if not battle or not player or player["status"] != "finished":
         return None
+    nonce = str(player.get("screen_nonce") or battle_state.rotate_player_screen_nonce(challenge_id, user_id) or "")
     lines = [
         "╭━━━ <b>तुमची बॅटल सबमिशन पूर्ण!</b> ━━━╮",
         f"✅ तुमचे गुण: <b>{marathi_number(player['correct_count'])} / {marathi_number(battle['question_count'])}</b>",
@@ -672,8 +666,8 @@ def render_battle_player_result(challenge_id: str, user_id: int) -> tuple[str, I
     else:
         opponent = next((p for p in battle["players"] if int(p["user_id"]) != int(user_id)), None)
         lines.append(f"\n⏳ <b>{esc(opponent['display_name'] if opponent else 'प्रतिस्पर्धी')}</b> अजून खेळत आहे. तुमची सबमिशन सुरक्षित आहे.")
-    lines.append("\nतुमची उत्तरे आणि स्पष्टीकरण फक्त या वैयक्तिक चॅटमध्ये दिसतील.")
-    return "\n".join(lines), battle_private_result_keyboard(challenge_id, int(battle["question_count"]))
+    lines.append("\nतुमचा निकाल आणि answer review group मध्ये फक्त तुम्हालाच दिसेल.")
+    return "\n".join(lines), battle_player_result_keyboard(challenge_id, nonce)
 
 
 def render_battle_result(challenge_id: str) -> str:
