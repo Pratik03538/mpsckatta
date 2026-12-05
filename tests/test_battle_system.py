@@ -56,7 +56,7 @@ class BattleStateTests(unittest.TestCase):
         challenge = self._pending(creator_ephemeral=812)
         player = self.state.player(challenge, 101)
         self.assertEqual(player["ephemeral_message_id"], 812)
-        self.assertIsNotNone(player["screen_nonce"])
+        self.assertIsNone(player["screen_nonce"])  # A nonce is issued when the match is confirmed and starts.
 
     def test_each_player_gets_an_independent_nonce_on_start(self):
         challenge = self._accepted()

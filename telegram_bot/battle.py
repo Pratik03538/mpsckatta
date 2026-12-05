@@ -410,6 +410,38 @@ class BattleState:
             return result
 
 
+    @staticmethod
+    def _finalize_locked(con: sqlite3.Connection, challenge_id: str, now: float) -> None:
+        players = con.execute(
+            """SELECT user_id,correct_count,total_time_ms
+               FROM battle_players WHERE challenge_id=? ORDER BY rowid""",
+            (challenge_id,),
+        ).fetchall()
+        if len(players) != 2:
+            return
+        first, second = players
+        winner_id: int | None = None
+        reason = "tie"
+        if int(first["correct_count"]) > int(second["correct_count"]):
+            winner_id = int(first["user_id"])
+            reason = "score"
+        elif int(second["correct_count"]) > int(first["correct_count"]):
+            winner_id = int(second["user_id"])
+            reason = "score"
+        elif int(first["total_time_ms"]) < int(second["total_time_ms"]):
+            winner_id = int(first["user_id"])
+            reason = "time"
+        elif int(second["total_time_ms"]) < int(first["total_time_ms"]):
+            winner_id = int(second["user_id"])
+            reason = "time"
+
+        con.execute(
+            """UPDATE battle_challenges
+               SET status='completed',finished_at=?,winner_id=?,winner_reason=?
+               WHERE challenge_id=? AND status='active'""",
+            (float(now), winner_id, reason, challenge_id),
+        )
+
     def record_player_answer(self, challenge_id: str, user_id: int, position: int, selected_key: str, is_correct: bool, now: float | None = None) -> dict[str, Any]:
         timestamp=time.time() if now is None else float(now)
         key=str(selected_key).upper()
