@@ -13,6 +13,7 @@ QUESTION_SECONDS = 60
 DRAFT_TTL_SECONDS = 10 * 60
 CHALLENGE_TTL_SECONDS = 10 * 60
 ALLOWED_LENGTHS = {5, 10, 15}
+ALLOWED_QUESTION_SECONDS = {30, 45, 60}
 
 
 class BattleError(ValueError):
@@ -54,6 +55,7 @@ class BattleState:
                     chat_id INTEGER NOT NULL,
                     chat_type TEXT NOT NULL,
                     subject_slug TEXT,
+                    question_seconds INTEGER NOT NULL DEFAULT 60,
                     status TEXT NOT NULL DEFAULT 'choose_subject',
                     created_at REAL NOT NULL,
                     expires_at REAL NOT NULL
@@ -115,6 +117,14 @@ class BattleState:
                     ON battle_players(user_id, challenge_id);
                 """
             )
+            draft_columns = {
+                str(row["name"])
+                for row in con.execute("PRAGMA table_info(battle_drafts)").fetchall()
+            }
+            if "question_seconds" not in draft_columns:
+                con.execute(
+                    "ALTER TABLE battle_drafts ADD COLUMN question_seconds INTEGER NOT NULL DEFAULT 60"
+                )
 
     @staticmethod
     def _id() -> str:
@@ -177,6 +187,27 @@ class BattleState:
             )
             return cur.rowcount == 1
 
+    def set_draft_question_seconds(
+        self,
+        draft_id: str,
+        creator_id: int,
+        question_seconds: int,
+        now: float | None = None,
+    ) -> bool:
+        timestamp = time.time() if now is None else float(now)
+        seconds = int(question_seconds)
+        if seconds not in ALLOWED_QUESTION_SECONDS:
+            return False
+        with self._connect() as con:
+            cur = con.execute(
+                """UPDATE battle_drafts
+                   SET question_seconds=?
+                   WHERE draft_id=? AND creator_id=? AND status='choose_length'
+                     AND expires_at>=?""",
+                (seconds, draft_id, int(creator_id), timestamp),
+            )
+            return cur.rowcount == 1
+
     def create_challenge(
         self,
         draft_id: str,
@@ -219,7 +250,7 @@ class BattleState:
                     json.dumps(ids, ensure_ascii=False),
                     count,
                     timestamp,
-                    QUESTION_SECONDS,
+                    int(draft["question_seconds"]),
                 ),
             )
             con.execute("DELETE FROM battle_drafts WHERE draft_id=?", (draft_id,))
@@ -316,7 +347,7 @@ class BattleState:
                     timestamp,
                     timestamp,
                     timestamp,
-                    timestamp + QUESTION_SECONDS,
+                    timestamp + int(battle["question_seconds"]),
                     challenge_id,
                 ),
             )

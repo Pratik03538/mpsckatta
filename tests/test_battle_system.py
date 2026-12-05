@@ -250,5 +250,64 @@ class BattleStateTests(unittest.TestCase):
         )
 
 
+    def test_creator_selected_timer_is_shared_and_enforced(self):
+        draft_id = self.state.create_draft(
+            creator_id=101,
+            creator_name="आदित्य",
+            chat_id=-100123,
+            chat_type="supergroup",
+            now=3_000.0,
+        )
+        self.assertTrue(
+            self.state.set_draft_subject(draft_id, 101, "history", now=3_001.0)
+        )
+        self.assertFalse(
+            self.state.set_draft_question_seconds(draft_id, 101, 90, now=3_002.0)
+        )
+        self.assertTrue(
+            self.state.set_draft_question_seconds(draft_id, 101, 30, now=3_002.0)
+        )
+        challenge_id = self.state.create_challenge(
+            draft_id,
+            101,
+            [f"timer{i}" for i in range(5)],
+            5,
+            now=3_003.0,
+        )
+
+        pending = self.state.get_challenge(challenge_id)
+        self.assertEqual(pending["question_seconds"], 30)
+
+        accepted = self.state.accept_challenge(
+            challenge_id, 202, "स्नेहा", now=3_004.0
+        )
+        self.assertTrue(accepted["accepted"])
+        active = self.state.get_challenge(challenge_id)
+        self.assertEqual(active["question_deadline_at"], 3_034.0)
+
+        first = self.state.record_answer(
+            challenge_id, 101, 0, "A", True, now=3_010.0
+        )
+        second = self.state.record_answer(
+            challenge_id, 202, 0, "B", False, now=3_011.0
+        )
+        self.assertTrue(first["accepted"])
+        self.assertTrue(second["accepted"])
+        next_question = self.state.get_challenge(challenge_id)
+        self.assertEqual(next_question["question_seconds"], 30)
+        self.assertEqual(next_question["question_deadline_at"], 3_041.0)
+
+        timeout = self.state.advance_expired_question(challenge_id, now=3_041.0)
+        self.assertTrue(timeout["advanced"])
+        after_timeout = self.state.get_challenge(challenge_id)
+        unanswered = [
+            answer for answer in after_timeout["answers"]
+            if int(answer["position"]) == 1
+        ]
+        self.assertEqual(len(unanswered), 2)
+        self.assertTrue(all(answer["selected_option_key"] is None for answer in unanswered))
+        self.assertTrue(all(answer["elapsed_ms"] == 30_000 for answer in unanswered))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

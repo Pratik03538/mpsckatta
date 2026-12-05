@@ -16,7 +16,13 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 
 from storage import BankError, BotState, QuestionBank, quiz_duration_seconds
-from battle import BattleError, BattleState, CHALLENGE_TTL_SECONDS, QUESTION_SECONDS
+from battle import (
+    ALLOWED_QUESTION_SECONDS,
+    BattleError,
+    BattleState,
+    CHALLENGE_TTL_SECONDS,
+    QUESTION_SECONDS,
+)
 
 BOT_DIR = Path(__file__).resolve().parent
 ROOT = BOT_DIR.parent
@@ -34,6 +40,9 @@ logging.basicConfig(
     level=getattr(logging, LOG_LEVEL, logging.INFO),
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
+# Telegram HTTP libraries include full request URLs in INFO logs; never log token-bearing URLs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("mpsc-telegram-bot")
 
 bank: QuestionBank | None = None
@@ -521,6 +530,16 @@ def battle_length_keyboard(draft_id: str) -> InlineKeyboardMarkup:
     ])
 
 
+def battle_time_keyboard(draft_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("३० सेकंद", callback_data=f"btime:{draft_id}:30"),
+            InlineKeyboardButton("४५ सेकंद", callback_data=f"btime:{draft_id}:45"),
+            InlineKeyboardButton("६० सेकंद", callback_data=f"btime:{draft_id}:60"),
+        ]
+    ])
+
+
 def battle_invite_keyboard(challenge_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🤝 आव्हान स्वीकारा", callback_data=f"bacc:{challenge_id}")],
@@ -580,7 +599,7 @@ def render_battle_invite(challenge: dict[str, Any]) -> str:
         f"👤 आव्हान देणारा: <b>{creator}</b>\n"
         f"📚 विषय: <b>{esc(subject)}</b>\n"
         f"🧩 प्रश्न: <b>{count}</b>\n"
-        f"⏱ प्रत्येक प्रश्नासाठी जास्तीत जास्त {marathi_number(QUESTION_SECONDS)} सेकंद\n\n"
+        f"⏱ प्रत्येक प्रश्नासाठी वेळ: <b>{marathi_number(challenge.get('question_seconds', QUESTION_SECONDS))} सेकंद</b>\n\n"
         "दुसऱ्या सदस्याने आव्हान स्वीकारताच दोन्ही खेळाडूंसाठी एकच प्रश्न सुरू होईल.\n"
         "पहिला स्वीकारणारा प्रतिस्पर्धी बनेल. आव्हान १० मिनिटांत स्वीकारले नाही तर ते संपेल."
     )
@@ -854,7 +873,7 @@ async def battle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         str(chat.type),
     )
     await update.effective_message.reply_text(
-        "⚔️ <b>नवीन बॅटल तयार करा</b>\n\nप्रथम विषय निवडा. त्यानंतर ५, १० किंवा १५ प्रश्न निवडता येतील.",
+        "⚔️ <b>नवीन खुली बॅटल तयार करा</b>\n\nप्रथम विषय, नंतर प्रत्येक प्रश्नासाठी वेळ आणि शेवटी ५, १० किंवा १५ प्रश्न निवडा. प्रतिस्पर्धी फक्त आव्हान स्वीकारेल.",
         parse_mode=ParseMode.HTML,
         reply_markup=battle_subject_keyboard(draft_id),
     )
@@ -893,7 +912,7 @@ async def battlepanel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             text=(
                 "╭━━━ <b>एमपीएससी कट्टा · बॅटल एरिना</b> ━━━╮\n"
                 "⚔️ <b>तुमच्या ज्ञानाची स्पर्धा करा!</b>\n\n"
-                "खालील बटण दाबून विषय निवडा, ५ / १० / १५ प्रश्नांचे आव्हान तयार करा आणि चॅनेलमधील दुसऱ्या सदस्याशी स्पर्धा करा.\n"
+                "खालील बटण दाबून विषय, प्रत्येक प्रश्नाचा वेळ (३० / ४५ / ६० सेकंद) आणि ५ / १० / १५ प्रश्न निवडा. चॅनेलमधील दुसरा सदस्य फक्त खुले आव्हान स्वीकारेल.\n"
                 "दोघांनाही एकच प्रश्न एकाच वेळी मिळेल."
             ),
             parse_mode=ParseMode.HTML,
@@ -959,7 +978,32 @@ async def handle_battle_callback(query, context: ContextTypes.DEFAULT_TYPE, user
         title = subject_title(subject_slug)
         await query.answer()
         await query.edit_message_text(
-            f"📚 <b>{esc(title)}</b>\n\nया बॅटलमध्ये किती प्रश्न हवेत?",
+            f"📚 <b>{esc(title)}</b>\n\nप्रत्येक प्रश्नासाठी किती वेळ हवा?",
+            parse_mode=ParseMode.HTML,
+            reply_markup=battle_time_keyboard(draft_id),
+        )
+        return
+
+    if data.startswith("btime:"):
+        _, draft_id, raw_seconds = data.split(":", 2)
+        draft = battle_state.draft(draft_id)
+        if not draft or int(draft["creator_id"]) != int(user.id):
+            await query.answer("हे निवड करण्याचे पॅनेल दुसऱ्या सदस्यासाठी आहे.", show_alert=True)
+            return
+        try:
+            seconds = int(raw_seconds)
+        except ValueError:
+            await query.answer("वेळेची निवड योग्य नाही.", show_alert=True)
+            return
+        if seconds not in ALLOWED_QUESTION_SECONDS:
+            await query.answer("३०, ४५ किंवा ६० सेकंद निवडा.", show_alert=True)
+            return
+        if not battle_state.set_draft_question_seconds(draft_id, user.id, seconds):
+            await query.answer("या निवडीची वेळ संपली. पुन्हा आव्हान तयार करा.", show_alert=True)
+            return
+        await query.answer(f"प्रत्येक प्रश्नासाठी {seconds} सेकंद निवडले.")
+        await query.edit_message_text(
+            f"⏱ प्रत्येक प्रश्नासाठी वेळ: <b>{marathi_number(seconds)} सेकंद</b>\n\nया बॅटलमध्ये किती प्रश्न हवेत?",
             parse_mode=ParseMode.HTML,
             reply_markup=battle_length_keyboard(draft_id),
         )
@@ -1224,8 +1268,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "५ प्रश्न = ५ मिनिटे, १० प्रश्न = १० मिनिटे, २० प्रश्न = २० मिनिटे आणि ३० प्रश्न = ३० मिनिटे. प्रत्येक प्रश्नासाठी वेगळा वेळ नसतो.\n"
         "तुम्ही दिलेले प्रत्येक उत्तर लगेच जतन होते. हवे तेव्हा चाचणी पूर्ण करू शकता. वेळ संपल्यावर चाचणी आपोआप पूर्ण होते.\n\n"
         "तुमचा Telegram खाते क्रमांक, नाव, निवडलेली उत्तरे आणि चाचणीचे निकाल या बॉटच्या स्थानिक डेटाबेसमध्ये जतन होतात. प्रश्नांचा मूळ डेटाबेस बदलला जात नाही.\n\n"
-        "ग्रुपमध्ये /battle वापरून ५, १० किंवा १५ प्रश्नांचे आव्हान द्या. चॅनेलमध्ये प्रशासकाने बॉटला संदेश पाठवण्याची परवानगी देऊन वैयक्तिक संदेशातून /battlepanel @channelusername वापरावे.\n"
-        "बॅटलमध्ये दोन्ही खेळाडूंना समान प्रश्न एकाच वेळी मिळतो. प्रत्येक प्रश्नासाठी ६० सेकंद असतात. दोघांनी उत्तर दिल्यावरच पुढचा प्रश्न उघडतो.\n"
+        "ग्रुपमध्ये /battle वापरून खुले आव्हान तयार करा. आव्हानकर्ता विषय, प्रत्येक प्रश्नासाठी ३० / ४५ / ६० सेकंद आणि ५ / १० / १५ प्रश्न निवडतो. दुसरा सदस्य फक्त खुले आव्हान स्वीकारतो. चॅनेलमध्ये प्रशासकाने बॉटला पोस्ट परवानगी देऊन वैयक्तिक संदेशातून /battlepanel @channelusername वापरावे.\n"
+        "दोन्ही खेळाडूंना समान प्रश्न आणि आव्हानकर्त्याने निवडलेली समान वेळमर्यादा लागू होते. दोघांनी उत्तर दिल्यावरच पुढचा प्रश्न उघडतो.\n"
         "निकालात आधी बरोबर उत्तरांची संख्या मोजली जाते. गुण समान असल्यास प्रत्येक प्रश्नासाठी लागलेल्या वेळेची बेरीज पाहिली जाते.\n\n"
         "टीप: डेटाबेसची रचना आणि उत्तरांचे पर्याय तपासलेले असले तरी प्रत्येक उत्तराची MPSC च्या अधिकृत अंतिम उत्तरतालिकेशी स्वतंत्र पडताळणी झालेली असेलच असे नाही.",
         parse_mode=ParseMode.HTML,
@@ -1257,7 +1301,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not query or not user:
         return
     data = query.data or ""
-    if data.startswith(("bpanel:", "bsub:", "blen:", "bacc:", "bcancel:", "bans:", "brev:", "bresult:")):
+    if data.startswith(("bpanel:", "bsub:", "btime:", "blen:", "bacc:", "bcancel:", "bans:", "brev:", "bresult:")):
         try:
             await handle_battle_callback(query, context, user)
         except Exception:
