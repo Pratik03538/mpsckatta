@@ -26,7 +26,8 @@ TOKEN = os.getenv("MPSC_TELEGRAM_BOT_TOKEN", "").strip()
 DB_PATH = Path(os.getenv("MPSC_DB_PATH", str(ROOT / "database" / "normalized" / "mpsc_student_ready_22965.db"))).expanduser()
 STATE_PATH = Path(os.getenv("MPSC_BOT_STATE_DB", str(BOT_DIR / "data" / "bot_state.sqlite3"))).expanduser()
 LOG_LEVEL = os.getenv("MPSC_BOT_LOG_LEVEL", "INFO").upper()
-TIMER_REFRESH_SECONDS = max(5, min(30, int(os.getenv("MPSC_TIMER_REFRESH_SECONDS", "5"))))
+# Keep the Telegram quiz card countdown visibly live; the server deadline remains authoritative.
+TIMER_REFRESH_SECONDS = 1
 
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL, logging.INFO),
@@ -341,7 +342,7 @@ async def timer_loop(application: Application, session_id: str, user_id: int) ->
                 state.submit_session(session_id, user_id, "time_expired")
                 await publish_session_screen(application, session_id, user_id)
                 return
-            await asyncio.sleep(1 if remaining <= 10 else TIMER_REFRESH_SECONDS)
+            await asyncio.sleep(TIMER_REFRESH_SECONDS)
             await publish_session_screen(application, session_id, user_id)
     except asyncio.CancelledError:
         raise
