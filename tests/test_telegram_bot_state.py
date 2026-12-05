@@ -84,6 +84,8 @@ class BotStateTests(unittest.TestCase):
             123, 456, "history", ["q1", "q2", "q3"], duration_seconds=180
         )
         self.assertTrue(self.state.record_answer(sid, 123, 0, "B", True))
+        advanced = self.state.advance(sid, 123)
+        self.assertEqual(advanced["current_index"], 1)
         self.assertTrue(self.state.record_answer(sid, 123, 1, "D", False))
         summary = self.state.submit_session(sid, 123, "manual")
 
