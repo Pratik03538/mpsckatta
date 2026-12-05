@@ -214,9 +214,11 @@ def render_quiz_screen(session_id: str, user_id: int) -> tuple[str, InlineKeyboa
         "",
     ]
     selected = sq.get("selected_option_key")
-    if selected:
-        lines.extend(["━━━━━━━━━━━━━━━━━━━━", answer_text(row, str(selected))])
-        keyboard = question_keyboard(session_id, position, answered=True)
+    if selected is not None:
+        lines.append("<i>Your response is saved. Moving to the next question…</i>")
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📤 Submit Test", callback_data=f"submitask:{session_id}")]
+        ])
     else:
         lines.append("<i>Select one option below. Your answer is saved immediately.</i>")
         keyboard = question_keyboard(session_id, position, answered=False)
@@ -342,7 +344,28 @@ def forget_timer(application: Application, session_id: str) -> None:
     application.bot_data.setdefault("quiz_timer_tasks", {}).pop(session_id, None)
 
 
-async def publish_session_screen(application: Application, session_id: str, user_id: int) -> None:
+
+def quiz_screen_lock(application: Application, session_id: str) -> asyncio.Lock:
+    locks = application.bot_data.setdefault("quiz_screen_locks", {})
+    return locks.setdefault(session_id, asyncio.Lock())
+
+
+def normalize_saved_answer_position(session_id: str, user_id: int) -> None:
+    """Recover sessions left on an answered question by an older bot process."""
+    assert state
+    for _ in range(30):
+        session = state.session(session_id, user_id)
+        if not session or session["status"] != "active":
+            return
+        item = state.session_question(session_id, int(session["current_index"]))
+        if not item or item["selected_option_key"] is None:
+            return
+        advanced = state.advance(session_id, user_id)
+        if not advanced:
+            return
+
+
+async def _publish_session_screen_locked(application: Application, session_id: str, user_id: int) -> None:
     """Edit the stored quiz message, or recreate it if Telegram no longer has it."""
     assert state
     session = state.session(session_id, user_id)
@@ -401,6 +424,13 @@ async def publish_session_screen(application: Application, session_id: str, user
         state.set_message_id(session_id, user_id, sent.message_id)
     except TelegramError:
         logger.exception("Could not send quiz screen for session %s", session_id)
+
+
+
+async def publish_session_screen(application: Application, session_id: str, user_id: int) -> None:
+    async with quiz_screen_lock(application, session_id):
+        normalize_saved_answer_position(session_id, user_id)
+        await _publish_session_screen_locked(application, session_id, user_id)
 
 
 async def timer_loop(application: Application, session_id: str, user_id: int) -> None:
@@ -678,6 +708,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         if data.startswith("resume:"):
             session_id = data.split(":", 1)[1]
+            normalize_saved_answer_position(session_id, user.id)
             session = state.session(session_id, user.id)
             if not session or session["status"] != "active":
                 await query.edit_message_text(
@@ -716,86 +747,103 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             position = int(raw_position)
             if selected not in {"A", "B", "C", "D"}:
                 raise ValueError("Invalid option")
-            session = state.session(session_id, user.id)
-            if not session or session["status"] != "active":
-                summary = state.session_summary(session_id, user.id)
-                if summary:
-                    await show_result_in_callback(query, context.application, session_id, user.id)
-                else:
-                    await query.edit_message_text("This test is no longer active.", reply_markup=main_menu(user.id))
-                return
 
-            current_position = int(session["current_index"])
-            if position != current_position:
-                rendered = render_quiz_screen(session_id, user.id)
-                if rendered:
-                    text, markup = rendered
-                    await query.edit_message_text(
-                        text,
-                        parse_mode=ParseMode.HTML,
-                        reply_markup=markup,
-                        disable_web_page_preview=True,
-                    )
-                return
+            # The timer and answer callback edit the same Telegram message.
+            # Serialize them, then atomically persist the answer and advance.
+            async with quiz_screen_lock(context.application, session_id):
+                session = state.session(session_id, user.id)
+                if not session or session["status"] != "active":
+                    summary = state.session_summary(session_id, user.id)
+                    if summary:
+                        cancel_timer(context.application, session_id)
+                        await query.edit_message_text(
+                            render_result(summary),
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=result_keyboard(session_id),
+                            disable_web_page_preview=True,
+                        )
+                    else:
+                        await query.edit_message_text(
+                            "This test is no longer active.",
+                            reply_markup=main_menu(user.id),
+                        )
+                    return
 
-            sq = state.session_question(session_id, position)
-            if not sq:
-                raise BankError("Current test item is missing")
-            row = bank.question(sq["question_id"])
-            if not row:
-                raise BankError("Question is missing from the question bank")
-
-            if sq["selected_option_key"] is None:
-                saved = state.record_answer(
-                    session_id,
-                    user.id,
-                    position,
-                    selected,
-                    selected == row["correct_option_key"],
-                )
-                if not saved:
+                current_position = int(session["current_index"])
+                if position != current_position:
+                    normalize_saved_answer_position(session_id, user.id)
                     latest = state.session(session_id, user.id)
                     if latest and latest["status"] == "completed":
-                        await show_result_in_callback(query, context.application, session_id, user.id)
+                        summary = state.session_summary(session_id, user.id)
+                        cancel_timer(context.application, session_id)
+                        await query.edit_message_text(
+                            render_result(summary),
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=result_keyboard(session_id),
+                            disable_web_page_preview=True,
+                        )
                         return
                     rendered = render_quiz_screen(session_id, user.id)
                     if rendered:
-                        text, markup = rendered
+                        screen_text, markup = rendered
                         await query.edit_message_text(
-                            text,
+                            screen_text,
                             parse_mode=ParseMode.HTML,
                             reply_markup=markup,
                             disable_web_page_preview=True,
                         )
                     return
 
-            latest = state.session(session_id, user.id)
-            if latest and latest["status"] == "completed":
-                await show_result_in_callback(query, context.application, session_id, user.id)
-                return
+                item = state.session_question(session_id, position)
+                if not item:
+                    raise BankError("Current test item is missing")
+                question = bank.question(item["question_id"])
+                if not question:
+                    raise BankError("Question is missing from the question bank")
 
-            advanced = state.advance(session_id, user.id)
-            latest = state.session(session_id, user.id)
-            if not latest or latest["status"] == "completed" or advanced is None:
+                outcome = state.record_answer_and_advance(
+                    session_id,
+                    user.id,
+                    position,
+                    selected,
+                    selected == question["correct_option_key"],
+                )
+                latest = state.session(session_id, user.id)
                 if latest and latest["status"] == "completed":
-                    await show_result_in_callback(query, context.application, session_id, user.id)
-                else:
+                    summary = state.session_summary(session_id, user.id)
+                    cancel_timer(context.application, session_id)
                     await query.edit_message_text(
-                        "The test could not be advanced. Your saved answers are safe. Use /start to resume.",
-                        reply_markup=main_menu(user.id),
+                        render_result(summary),
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=result_keyboard(session_id),
+                        disable_web_page_preview=True,
                     )
-                return
+                    return
 
-            rendered = render_quiz_screen(session_id, user.id)
-            if not rendered:
-                raise BankError("Next question could not be loaded")
-            text, markup = rendered
-            await query.edit_message_text(
-                text,
-                parse_mode=ParseMode.HTML,
-                reply_markup=markup,
-                disable_web_page_preview=True,
-            )
+                if not outcome.get("accepted"):
+                    normalize_saved_answer_position(session_id, user.id)
+                    latest = state.session(session_id, user.id)
+                    if latest and latest["status"] == "completed":
+                        summary = state.session_summary(session_id, user.id)
+                        cancel_timer(context.application, session_id)
+                        await query.edit_message_text(
+                            render_result(summary),
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=result_keyboard(session_id),
+                            disable_web_page_preview=True,
+                        )
+                        return
+
+                rendered = render_quiz_screen(session_id, user.id)
+                if not rendered:
+                    raise BankError("Next question could not be loaded")
+                screen_text, markup = rendered
+                await query.edit_message_text(
+                    screen_text,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=markup,
+                    disable_web_page_preview=True,
+                )
             return
 
         if data.startswith("review:"):
