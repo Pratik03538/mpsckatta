@@ -56,6 +56,7 @@ class BattleState:
                     chat_type TEXT NOT NULL,
                     subject_slug TEXT,
                     question_seconds INTEGER NOT NULL DEFAULT 60,
+                    anonymous_creator INTEGER NOT NULL DEFAULT 0,
                     status TEXT NOT NULL DEFAULT 'choose_subject',
                     created_at REAL NOT NULL,
                     expires_at REAL NOT NULL
@@ -125,6 +126,10 @@ class BattleState:
                 con.execute(
                     "ALTER TABLE battle_drafts ADD COLUMN question_seconds INTEGER NOT NULL DEFAULT 60"
                 )
+            if "anonymous_creator" not in draft_columns:
+                con.execute(
+                    "ALTER TABLE battle_drafts ADD COLUMN anonymous_creator INTEGER NOT NULL DEFAULT 0"
+                )
 
     @staticmethod
     def _id() -> str:
@@ -137,6 +142,7 @@ class BattleState:
         chat_id: int,
         chat_type: str,
         now: float | None = None,
+        anonymous_creator: bool = False,
     ) -> str:
         timestamp = time.time() if now is None else float(now)
         draft_id = self._id()
@@ -147,14 +153,15 @@ class BattleState:
             )
             con.execute(
                 """INSERT INTO battle_drafts
-                   (draft_id,creator_id,creator_name,chat_id,chat_type,status,created_at,expires_at)
-                   VALUES(?,?,?,?,?,'choose_subject',?,?)""",
+                   (draft_id,creator_id,creator_name,chat_id,chat_type,anonymous_creator,status,created_at,expires_at)
+                   VALUES(?,?,?,?,?,?, 'choose_subject',?,?)""",
                 (
                     draft_id,
                     int(creator_id),
                     str(creator_name)[:80],
                     int(chat_id),
                     str(chat_type),
+                    int(bool(anonymous_creator)),
                     timestamp,
                     timestamp + DRAFT_TTL_SECONDS,
                 ),
@@ -168,6 +175,29 @@ class BattleState:
                 (draft_id,),
             ).fetchone()
         return dict(row) if row else None
+
+    def claim_anonymous_draft(
+        self,
+        draft_id: str,
+        claimant_id: int,
+        claimant_name: str,
+        now: float | None = None,
+    ) -> bool:
+        """Bind an anonymous group command to the first real user who starts configuring it.
+
+        Telegram hides the human sender ID for anonymous administrators. The first
+        member who presses the subject selector becomes the identifiable challenger.
+        """
+        timestamp = time.time() if now is None else float(now)
+        with self._connect() as con:
+            cur = con.execute(
+                """UPDATE battle_drafts
+                   SET creator_id=?,creator_name=?,anonymous_creator=0
+                   WHERE draft_id=? AND anonymous_creator=1
+                     AND status='choose_subject' AND expires_at>=?""",
+                (int(claimant_id), str(claimant_name)[:80], draft_id, timestamp),
+            )
+            return cur.rowcount == 1
 
     def set_draft_subject(
         self,

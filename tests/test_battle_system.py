@@ -309,5 +309,72 @@ class BattleStateTests(unittest.TestCase):
         self.assertTrue(all(answer["elapsed_ms"] == 30_000 for answer in unanswered))
 
 
+    def test_anonymous_group_draft_is_claimed_once_by_first_real_user(self):
+        draft_id = self.state.create_draft(
+            creator_id=1087968824,
+            creator_name="अनामिक प्रशासक",
+            chat_id=-100123,
+            chat_type="supergroup",
+            now=4_000.0,
+            anonymous_creator=True,
+        )
+
+        draft = self.state.draft(draft_id)
+        self.assertTrue(draft["anonymous_creator"])
+
+        self.assertTrue(
+            self.state.claim_anonymous_draft(
+                draft_id, 303, "रोहन", now=4_001.0
+            )
+        )
+        self.assertFalse(
+            self.state.claim_anonymous_draft(
+                draft_id, 404, "नेहा", now=4_002.0
+            )
+        )
+
+        claimed = self.state.draft(draft_id)
+        self.assertEqual(claimed["creator_id"], 303)
+        self.assertEqual(claimed["creator_name"], "रोहन")
+        self.assertEqual(claimed["anonymous_creator"], 0)
+        self.assertTrue(
+            self.state.set_draft_subject(draft_id, 303, "history", now=4_003.0)
+        )
+        self.assertFalse(
+            self.state.set_draft_subject(draft_id, 404, "history", now=4_003.0)
+        )
+
+    def test_existing_draft_database_migrates_anonymous_flag_without_losing_rows(self):
+        import sqlite3
+
+        legacy_path = Path(self.tmp.name) / "legacy.sqlite3"
+        con = sqlite3.connect(legacy_path)
+        con.execute(
+            """CREATE TABLE battle_drafts (
+                draft_id TEXT PRIMARY KEY,
+                creator_id INTEGER NOT NULL,
+                creator_name TEXT NOT NULL,
+                chat_id INTEGER NOT NULL,
+                chat_type TEXT NOT NULL,
+                subject_slug TEXT,
+                status TEXT NOT NULL DEFAULT 'choose_subject',
+                created_at REAL NOT NULL,
+                expires_at REAL NOT NULL
+            )"""
+        )
+        con.execute(
+            """INSERT INTO battle_drafts
+               (draft_id,creator_id,creator_name,chat_id,chat_type,status,created_at,expires_at)
+               VALUES('legacy01',101,'आदित्य',-100123,'supergroup','choose_subject',10,610)"""
+        )
+        con.commit()
+        con.close()
+
+        migrated = BattleState(legacy_path)
+        draft = migrated.draft("legacy01")
+        self.assertIsNotNone(draft)
+        self.assertEqual(draft["question_seconds"], 60)
+        self.assertEqual(draft["anonymous_creator"], 0)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

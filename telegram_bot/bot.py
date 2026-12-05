@@ -858,8 +858,16 @@ async def channel_member_verified(bot, chat_id: int, user_id: int) -> bool:
 
 async def battle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat = update.effective_chat
+    message = update.effective_message
     user = update.effective_user
-    if not chat or not user or not battle_state:
+    sender_chat = message.sender_chat if message else None
+    anonymous_group_command = bool(
+        chat
+        and sender_chat
+        and int(sender_chat.id) == int(chat.id)
+        and chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}
+    )
+    if not chat or not battle_state or (not user and not anonymous_group_command):
         return
     if chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
         await update.effective_message.reply_text(
@@ -867,13 +875,19 @@ async def battle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
     draft_id = battle_state.create_draft(
-        user.id,
-        user.full_name or user.first_name or "खेळाडू",
+        user.id if user else 0,
+        (user.full_name or user.first_name or "खेळाडू") if user else "अनामिक प्रशासक",
         chat.id,
         str(chat.type),
+        anonymous_creator=anonymous_group_command,
     )
+    instructions = (
+        "⚔️ <b>नवीन खुली बॅटल तयार करा</b>\n\nप्रथम विषय, नंतर प्रत्येक प्रश्नासाठी वेळ आणि शेवटी ५, १० किंवा १५ प्रश्न निवडा. प्रतिस्पर्धी फक्त आव्हान स्वीकारेल."
+    )
+    if anonymous_group_command:
+        instructions += "\n\n<i>तुम्ही अनामिक प्रशासक म्हणून हा आदेश पाठवला आहे. पहिल्यांदा विषय निवडणारा सदस्य या आव्हानाचा निर्माता बनेल. कृपया सुरुवातीचा विषय बटण तुम्हीच दाबा.</i>"
     await update.effective_message.reply_text(
-        "⚔️ <b>नवीन खुली बॅटल तयार करा</b>\n\nप्रथम विषय, नंतर प्रत्येक प्रश्नासाठी वेळ आणि शेवटी ५, १० किंवा १५ प्रश्न निवडा. प्रतिस्पर्धी फक्त आव्हान स्वीकारेल.",
+        instructions,
         parse_mode=ParseMode.HTML,
         reply_markup=battle_subject_keyboard(draft_id),
     )
@@ -965,8 +979,15 @@ async def handle_battle_callback(query, context: ContextTypes.DEFAULT_TYPE, user
     if data.startswith("bsub:"):
         _, draft_id, slug = data.split(":", 2)
         draft = battle_state.draft(draft_id)
+        if draft and bool(draft.get("anonymous_creator")):
+            battle_state.claim_anonymous_draft(
+                draft_id,
+                user.id,
+                user.full_name or user.first_name or "खेळाडू",
+            )
+            draft = battle_state.draft(draft_id)
         if not draft or int(draft["creator_id"]) != int(user.id):
-            await query.answer("हे निवड करण्याचे पॅनेल दुसऱ्या सदस्यासाठी आहे.", show_alert=True)
+            await query.answer("हे निवड करण्याचे पॅनेल दुसऱ्या सदस्यासाठी आहे. अनामिक आदेश असल्यास पहिल्यांदा विषय निवडणारा सदस्यच निर्माता बनतो.", show_alert=True)
             return
         if slug != "all" and slug not in {item["slug"] for item in bank.subjects()}:
             await query.answer("हा विषय उपलब्ध नाही.", show_alert=True)
