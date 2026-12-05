@@ -707,7 +707,7 @@ def render_battle_result(challenge_id: str) -> str:
     return "\n".join(lines)
 
 
-def render_battle_review(challenge_id: str, position: int, user_id: int) -> tuple[str, InlineKeyboardMarkup]:
+def render_battle_review(challenge_id: str, position: int, user_id: int, nonce: str) -> tuple[str, InlineKeyboardMarkup]:
     assert bank and battle_state
     review = battle_state.answer_review_for_player(challenge_id, user_id, position)
     if not review:
@@ -728,7 +728,7 @@ def render_battle_review(challenge_id: str, position: int, user_id: int) -> tupl
     correct_text = row.get(f"option_{correct.lower()}") if correct in "ABCD" else ""
     explanation = row.get("explanation_mr") or ""
     lines = [
-        "╭━━━ <b>तुमच्या बॅटल उत्तरांचा खाजगी आढावा</b> ━━━╮",
+        "╭━━━ <b>तुमच्या बॅटल उत्तरांचा आढावा</b> ━━━╮",
         f"🧩 प्रश्न {marathi_number(position + 1)} / {marathi_number(review['question_count'])}",
         f"<b>{status}</b>",
         esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or ""), 1100)),
@@ -739,7 +739,9 @@ def render_battle_review(challenge_id: str, position: int, user_id: int) -> tupl
     ]
     if explanation:
         lines.extend(["", "<b>स्पष्टीकरण</b>", esc(short(str(explanation), 550))])
-    return "\n".join(lines), battle_review_keyboard(challenge_id, position, int(review["question_count"]))
+    return "\n".join(lines), battle_review_keyboard(
+        challenge_id, position, int(review["question_count"]), nonce
+    )
 
 
 def render_public_battle_status(challenge: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup | None]:
@@ -751,16 +753,16 @@ def render_public_battle_status(challenge: dict[str, Any]) -> tuple[str, InlineK
             "⚔️ <b>Open Challenge स्वीकारले गेले!</b>\n\n"
             f"👤 Challenger: <b>{esc(challenge['creator_name'])}</b>\n"
             f"🤝 Opponent: <b>{esc(challenge.get('opponent_name') or 'खेळाडू')}</b>\n"
-            "⏳ Challenger ने private bot chat मधून सामना सुरू करण्याची confirm करायची आहे.\n"
-            "दोन्ही खेळाडूंचे प्रश्न, timer आणि progress स्वतंत्र private feed मध्ये असतील.",
+            "⏳ Challenger ला याच group मध्ये private Start confirmation मिळेल.\n"
+            "दोन्ही खेळाडूंचे प्रश्न आणि timer वेगवेगळे दिसतील.",
             None,
         )
     if status == "active":
         return (
             "⚔️ <b>बॅटल सुरू झाली!</b>\n\n"
             f"👤 {esc(challenge['creator_name'])} विरुद्ध {esc(challenge.get('opponent_name') or 'प्रतिस्पर्धी')}\n"
-            "दोन्ही खेळाडूंचे प्रश्न, timer आणि progress त्यांच्या स्वतंत्र private chat मध्ये चालू आहेत.\n"
-            "या ग्रुपमध्ये प्रश्न किंवा उत्तरे दाखवली जाणार नाहीत.",
+            "दोन्ही खेळाडूंचे स्वतंत्र प्रश्न आणि timers सुरू आहेत.\n"
+            "इतर सदस्यांना प्रश्न किंवा उत्तरे दिसणार नाहीत.",
             None,
         )
     if status == "completed":
@@ -768,6 +770,202 @@ def render_public_battle_status(challenge: dict[str, Any]) -> tuple[str, InlineK
     if status in {"cancelled", "expired"}:
         return "हे खुले आव्हान रद्द झाले आहे किंवा त्याची वेळ संपली आहे.", None
     return "बॅटलची स्थिती उपलब्ध नाही.", None
+
+
+async def ensure_battle_group_admin(bot, chat_id: int) -> bool:
+    try:
+        me = await bot.get_me()
+        member = await bot.get_chat_member(chat_id, me.id)
+        return str(member.status) in {"administrator", "creator"}
+    except TelegramError:
+        return False
+
+
+async def edit_draft_ephemeral(
+    application: Application,
+    draft: dict[str, Any],
+    user_id: int,
+    text: str,
+    reply_markup: InlineKeyboardMarkup,
+) -> int:
+    chat_id = int(draft["chat_id"])
+    ephemeral_id = int(draft.get("menu_ephemeral_id") or 0)
+    if ephemeral_id:
+        try:
+            await edit_group_ephemeral(application.bot, chat_id, user_id, ephemeral_id, text, reply_markup)
+            return ephemeral_id
+        except BadRequest:
+            logger.info("Draft ephemeral menu expired; sending a fresh selector")
+    new_id = await send_group_ephemeral(application.bot, chat_id, user_id, text, reply_markup)
+    battle_state.set_draft_ephemeral_id(str(draft["draft_id"]), user_id, new_id)
+    return new_id
+
+
+async def edit_player_ephemeral(
+    application: Application,
+    challenge_id: str,
+    user_id: int,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None,
+) -> int:
+    assert battle_state
+    battle = battle_state.get_challenge(challenge_id)
+    player = battle_state.player(challenge_id, user_id)
+    if not battle or not player:
+        raise BattleError("या बॅटलमधील खेळाडू सापडला नाही.")
+    chat_id = int(battle["chat_id"])
+    ephemeral_id = int(player.get("ephemeral_message_id") or 0)
+    if ephemeral_id:
+        try:
+            await edit_group_ephemeral(application.bot, chat_id, user_id, ephemeral_id, text, reply_markup)
+            return ephemeral_id
+        except BadRequest:
+            logger.info("Player ephemeral message expired; sending a fresh group-only screen")
+    new_id = await send_group_ephemeral(application.bot, chat_id, user_id, text, reply_markup)
+    battle_state.set_player_message_id(challenge_id, user_id, new_id)
+    return new_id
+
+
+async def publish_battle_screen(application: Application, challenge_id: str) -> None:
+    """Edit only the public Open Challenge card; player feeds remain ephemeral."""
+    assert battle_state
+    battle = battle_state.get_challenge(challenge_id)
+    if not battle or not battle.get("message_id"):
+        return
+    text, markup = render_public_battle_status(battle)
+    try:
+        await application.bot.edit_message_text(
+            chat_id=int(battle["chat_id"]),
+            message_id=int(battle["message_id"]),
+            text=text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=markup,
+            disable_web_page_preview=True,
+        )
+    except BadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            logger.info("बॅटल सार्वजनिक कार्ड बदलता आले नाही (%s): %s", challenge_id, exc)
+    except TelegramError:
+        logger.exception("बॅटल सार्वजनिक कार्ड अद्ययावत करता आली नाही: %s", challenge_id)
+
+
+async def publish_battle_player_screen(application: Application, challenge_id: str, user_id: int) -> None:
+    assert battle_state
+    battle = battle_state.get_challenge(challenge_id)
+    player = battle_state.player(challenge_id, user_id)
+    if not battle or not player:
+        return
+    if player["status"] == "active":
+        rendered = render_battle_player_question(challenge_id, user_id)
+    elif player["status"] == "finished":
+        rendered = render_battle_player_result(challenge_id, user_id)
+    else:
+        rendered = None
+    if not rendered:
+        return
+    text, markup = rendered
+    await edit_player_ephemeral(application, challenge_id, user_id, text, markup)
+
+
+def schedule_battle_player_timer(application: Application, challenge_id: str, user_id: int) -> None:
+    tasks = application.bot_data.setdefault("battle_timer_tasks", {})
+    key = (challenge_id, int(user_id))
+    current = tasks.get(key)
+    if current and not current.done():
+        return
+    tasks[key] = application.create_task(
+        battle_player_timer_loop(application, challenge_id, int(user_id)),
+        name=f"mpsc-battle-player-timer-{challenge_id}-{user_id}",
+    )
+
+
+async def battle_player_timer_loop(application: Application, challenge_id: str, user_id: int) -> None:
+    try:
+        while True:
+            assert battle_state
+            battle = battle_state.get_challenge(challenge_id)
+            player = battle_state.player(challenge_id, user_id)
+            if not battle or not player:
+                return
+            if player["status"] == "active":
+                if player.get("question_deadline_at") and time.time() >= float(player["question_deadline_at"]):
+                    battle_state.advance_player_timeout(challenge_id, user_id)
+                await publish_battle_player_screen(application, challenge_id, user_id)
+            else:
+                await publish_battle_player_screen(application, challenge_id, user_id)
+                if battle["status"] == "completed":
+                    for item in battle["players"]:
+                        await publish_battle_player_screen(application, challenge_id, int(item["user_id"]))
+                    await publish_battle_screen(application, challenge_id)
+                return
+            latest = battle_state.get_challenge(challenge_id)
+            latest_player = battle_state.player(challenge_id, user_id)
+            if not latest or latest["status"] == "completed":
+                if latest:
+                    for item in latest["players"]:
+                        await publish_battle_player_screen(application, challenge_id, int(item["user_id"]))
+                    await publish_battle_screen(application, challenge_id)
+                return
+            if not latest_player or latest_player["status"] != "active":
+                return
+            await asyncio.sleep(1)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("वैयक्तिक बॅटल timer मध्ये अडचण (%s/%s)", challenge_id, user_id)
+
+
+def schedule_battle_timer(application: Application, challenge_id: str) -> None:
+    assert battle_state
+    battle = battle_state.get_challenge(challenge_id)
+    if battle:
+        for player in battle["players"]:
+            if player["status"] == "active":
+                schedule_battle_player_timer(application, challenge_id, int(player["user_id"]))
+            elif player["status"] == "finished":
+                application.create_task(
+                    publish_battle_player_screen(application, challenge_id, int(player["user_id"])),
+                    name=f"mpsc-battle-player-resume-{challenge_id}-{player['user_id']}",
+                )
+
+
+def cancel_battle_timer(application: Application, challenge_id: str) -> None:
+    tasks = application.bot_data.setdefault("battle_timer_tasks", {})
+    for key, task in list(tasks.items()):
+        if isinstance(key, tuple) and key[0] == challenge_id:
+            tasks.pop(key, None)
+            if task and not task.done():
+                task.cancel()
+
+
+async def battle_expiry_loop(application: Application, challenge_id: str, expires_at: float) -> None:
+    try:
+        await asyncio.sleep(max(0.0, expires_at - time.time()))
+        assert battle_state
+        if battle_state.expire_pending_challenge(challenge_id):
+            await publish_battle_screen(application, challenge_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("आव्हानाची मुदत संपवताना अडचण आली: %s", challenge_id)
+
+
+def schedule_battle_expiry(application: Application, challenge_id: str, expires_at: float) -> None:
+    tasks = application.bot_data.setdefault("battle_expiry_tasks", {})
+    current = tasks.get(challenge_id)
+    if current and not current.done():
+        return
+    tasks[challenge_id] = application.create_task(
+        battle_expiry_loop(application, challenge_id, expires_at),
+        name=f"mpsc-battle-expiry-{challenge_id}",
+    )
+
+
+def cancel_battle_expiry(application: Application, challenge_id: str) -> None:
+    tasks = application.bot_data.setdefault("battle_expiry_tasks", {})
+    task = tasks.pop(challenge_id, None)
+    if task and not task.done():
+        task.cancel()
 
 
 async def publish_battle_screen(application: Application, challenge_id: str) -> None:
