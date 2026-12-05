@@ -1979,7 +1979,10 @@ def main() -> None:
         application.add_handler(CommandHandler("cancel", cancel_cmd))
         application.add_handler(CallbackQueryHandler(on_callback))
         logger.info("एमपीएससी कट्टा बॉट सुरू होत आहे")
-        application.run_polling(allowed_updates=["message", "callback_query"])
+        application.run_polling(
+            allowed_updates=["message", "callback_query"],
+            bootstrap_retries=5,
+        )
     except BankError as exc:
         raise SystemExit(f"प्रश्नसंच तपासणी अयशस्वी: {exc}") from exc
     except TelegramError as exc:
