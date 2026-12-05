@@ -53,10 +53,27 @@ def private_only(update: Update) -> bool:
     return bool(chat and chat.type == ChatType.PRIVATE)
 
 
+MARATHI_DIGITS = str.maketrans("0123456789", "०१२३४५६७८९")
+OPTION_LABELS = {"A": "अ", "B": "ब", "C": "क", "D": "ड"}
+
+
+def marathi_number(value: object) -> str:
+    return str(value).translate(MARATHI_DIGITS)
+
+
+def marathi_count(value: object) -> str:
+    return f"{int(value):,}".translate(MARATHI_DIGITS)
+
+
+def option_label(key: object) -> str:
+    value = str(key or "").upper()
+    return OPTION_LABELS.get(value, value)
+
+
 def format_duration(seconds: int) -> str:
     seconds = max(0, int(seconds))
     minutes, remainder = divmod(seconds, 60)
-    return f"{minutes:02d}:{remainder:02d}"
+    return f"{minutes:02d}:{remainder:02d}".translate(MARATHI_DIGITS)
 
 
 def progress_bar(done: int, total: int, width: int = 12) -> str:
@@ -67,15 +84,15 @@ def progress_bar(done: int, total: int, width: int = 12) -> str:
 
 
 def subject_title(slug: str | None) -> str:
-    if not slug or not bank:
-        return "All Subjects"
+    if not slug:
+        return "सर्व विषय"
+    if not bank:
+        return "विषय"
     item = next((s for s in bank.subjects() if s["slug"] == slug), None)
-    return (item["name_mr"] or item["name_en"]) if item else slug.replace("-", " ").title()
-
+    return str(item["name_mr"] or "इतर विषय") if item else "इतर विषय"
 
 def private_notice_text() -> str:
-    return "🔒 Please open this bot in a private chat to take tests and view your personal progress."
-
+    return "🔒 चाचणी देण्यासाठी आणि वैयक्तिक प्रगती पाहण्यासाठी कृपया हा बॉट वैयक्तिक संदेशात उघडा."
 
 async def send_private_notice(update: Update) -> None:
     if update.effective_message:
@@ -85,91 +102,85 @@ async def send_private_notice(update: Update) -> None:
 def main_menu(user_id: int) -> InlineKeyboardMarkup:
     rows = [
         [
-            InlineKeyboardButton("📚 Subjects", callback_data="menu:subjects"),
-            InlineKeyboardButton("📝 Start Test", callback_data="menu:quiz"),
+            InlineKeyboardButton("📚 विषय पाहा", callback_data="menu:subjects"),
+            InlineKeyboardButton("📝 चाचणी सुरू करा", callback_data="menu:quiz"),
         ],
         [
-            InlineKeyboardButton("📊 My Progress", callback_data="menu:score"),
-            InlineKeyboardButton("ℹ️ Help", callback_data="menu:help"),
+            InlineKeyboardButton("📊 माझी प्रगती", callback_data="menu:score"),
+            InlineKeyboardButton("❔ मदत", callback_data="menu:help"),
         ],
     ]
     active = state.active_session(user_id) if state else None
     if active:
-        rows.insert(1, [InlineKeyboardButton("▶ Resume Test", callback_data=f"resume:{active['session_id']}")])
+        rows.insert(1, [InlineKeyboardButton("▶ चाचणी पुढे सुरू करा", callback_data=f"resume:{active['session_id']}")])
     return InlineKeyboardMarkup(rows)
-
 
 def subject_keyboard(for_quiz: bool) -> InlineKeyboardMarkup:
     assert bank is not None
-    rows = [[InlineKeyboardButton("🎲 All Subjects", callback_data="sub:all")]] if for_quiz else []
+    rows = [[InlineKeyboardButton("🎲 सर्व विषय", callback_data="sub:all")]] if for_quiz else []
     for item in bank.subjects():
-        label = f"{item['name_mr']} · {item['count']:,}"
+        label = f"{item['name_mr'] or 'इतर विषय'} · {marathi_count(item['count'])}"
         action = "sub" if for_quiz else "browse"
         rows.append([InlineKeyboardButton(label[:60], callback_data=f"{action}:{item['slug']}")])
-    rows.append([InlineKeyboardButton("⬅️ Main Menu", callback_data="menu:home")])
+    rows.append([InlineKeyboardButton("⬅️ मुख्य मेनू", callback_data="menu:home")])
     return InlineKeyboardMarkup(rows)
-
 
 def length_keyboard(slug: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("5 Questions", callback_data=f"len:{slug}:5"),
-            InlineKeyboardButton("10 Questions", callback_data=f"len:{slug}:10"),
+            InlineKeyboardButton("५ प्रश्न", callback_data=f"len:{slug}:5"),
+            InlineKeyboardButton("१० प्रश्न", callback_data=f"len:{slug}:10"),
         ],
         [
-            InlineKeyboardButton("20 Questions", callback_data=f"len:{slug}:20"),
-            InlineKeyboardButton("30 Questions", callback_data=f"len:{slug}:30"),
+            InlineKeyboardButton("२० प्रश्न", callback_data=f"len:{slug}:20"),
+            InlineKeyboardButton("३० प्रश्न", callback_data=f"len:{slug}:30"),
         ],
-        [InlineKeyboardButton("⬅️ Subjects", callback_data="menu:quiz")],
+        [InlineKeyboardButton("⬅️ विषयांकडे परत", callback_data="menu:quiz")],
     ])
-
 
 def question_keyboard(session_id: str, position: int, answered: bool = False) -> InlineKeyboardMarkup:
     if answered:
-        rows = [[InlineKeyboardButton("➡️ Continue", callback_data=f"next:{session_id}")]]
+        rows = [[InlineKeyboardButton("➡️ पुढे चला", callback_data=f"next:{session_id}")]]
     else:
         rows = [
             [
-                InlineKeyboardButton("🅰 A", callback_data=f"ans:{session_id}:{position}:A"),
-                InlineKeyboardButton("🅱 B", callback_data=f"ans:{session_id}:{position}:B"),
+                InlineKeyboardButton("🅰 अ", callback_data=f"ans:{session_id}:{position}:A"),
+                InlineKeyboardButton("🅱 ब", callback_data=f"ans:{session_id}:{position}:B"),
             ],
             [
-                InlineKeyboardButton("🅲 C", callback_data=f"ans:{session_id}:{position}:C"),
-                InlineKeyboardButton("🅳 D", callback_data=f"ans:{session_id}:{position}:D"),
+                InlineKeyboardButton("🅲 क", callback_data=f"ans:{session_id}:{position}:C"),
+                InlineKeyboardButton("🅳 ड", callback_data=f"ans:{session_id}:{position}:D"),
             ],
         ]
-    rows.append([InlineKeyboardButton("📤 Submit Test", callback_data=f"submitask:{session_id}")])
+    rows.append([InlineKeyboardButton("📤 चाचणी पूर्ण करा", callback_data=f"submitask:{session_id}")])
     return InlineKeyboardMarkup(rows)
-
 
 def submit_confirmation_keyboard(session_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Yes, Submit Test", callback_data=f"submityes:{session_id}")],
-        [InlineKeyboardButton("↩️ Continue Test", callback_data=f"submitkeep:{session_id}")],
+        [InlineKeyboardButton("✅ हो, चाचणी पूर्ण करा", callback_data=f"submityes:{session_id}")],
+        [InlineKeyboardButton("↩️ चाचणीकडे परत जा", callback_data=f"submitkeep:{session_id}")],
     ])
-
 
 def option_lines(row: dict[str, Any]) -> str:
     return "\n".join(
-        f"<b>{key}.</b> {esc(short(str(row.get(f'option_{key.lower()}') or '—'), 260))}"
+        f"<b>{option_label(key)}.</b> {esc(short(str(row.get(f'option_{key.lower()}') or '—'), 260))}"
         for key in "ABCD"
     )
 
-
 def answer_text(row: dict[str, Any], selected: str) -> str:
-    correct = str(row.get("correct_option_key") or "")
-    is_correct = selected == correct
-    status = "✅ Correct answer!" if is_correct else "❌ Incorrect answer"
-    explanation = row.get("explanation_mr") or row.get("explanation_en") or ""
+    correct = str(row.get("correct_option_key") or "").upper()
+    is_correct = selected.upper() == correct
+    status = "✅ तुमचे उत्तर बरोबर आहे" if is_correct else "❌ तुमचे उत्तर चुकले आहे"
+    explanation = row.get("explanation_mr") or ""
+    correct_text = row.get(f"option_{correct.lower()}") or ""
     text = (
         f"{status}\n"
-        f"Your answer: <b>{esc(selected)}</b>\n"
-        f"Correct answer: <b>{esc(correct)}</b> — {esc(short(str(row.get('correct_answer_text') or ''), 420))}"
+        f"तुमचे उत्तर: <b>{option_label(selected)}</b>\n"
+        f"योग्य उत्तर: <b>{option_label(correct)}</b> — {esc(short(str(correct_text), 420))}"
     )
     if explanation:
-        text += f"\n\n<b>Explanation</b>\n{esc(short(str(explanation), 650))}"
+        text += f"\n\n<b>स्पष्टीकरण</b>\n{esc(short(str(explanation), 650))}"
     return text
-
 
 def render_quiz_screen(session_id: str, user_id: int) -> tuple[str, InlineKeyboardMarkup] | None:
     assert bank and state
@@ -184,154 +195,151 @@ def render_quiz_screen(session_id: str, user_id: int) -> tuple[str, InlineKeyboa
     position = int(session["current_index"])
     sq = state.session_question(session_id, position)
     if not sq:
-        raise BankError("Current quiz item is missing")
+        raise BankError("सध्याचा प्रश्न सापडला नाही.")
     row = bank.question(sq["question_id"])
     if not row:
-        raise BankError("Question is missing from the question bank")
+        raise BankError("प्रश्नसंचात हा प्रश्न सापडला नाही.")
 
     metrics = state.session_metrics(session_id)
     total = metrics["total"]
     remaining = max(0, math.ceil(float(session["deadline_at"] or time.time()) - time.time()))
     progress = progress_bar(metrics["attempted"], total)
-    subject = row.get("subject_name_mr") or row.get("subject_name_en") or "MPSC"
-    timer_label = f"⏳ <b>{format_duration(remaining)}</b> remaining"
+    subject = row.get("subject_name_mr") or "एमपीएससी"
+    timer_label = f"⏳ <b>उरलेला वेळ: {format_duration(remaining)}</b>"
     if remaining <= 60:
-        timer_label = f"⚠️ <b>{format_duration(remaining)}</b> remaining"
+        timer_label = f"⚠️ <b>उरलेला वेळ: {format_duration(remaining)}</b>"
     if remaining <= 10:
-        timer_label = f"🚨 <b>{format_duration(remaining)}</b> — final seconds"
+        timer_label = f"🚨 <b>शेवटची काही सेकंद: {format_duration(remaining)}</b>"
 
+    percent = round(100 * metrics["attempted"] / total) if total else 0
+    question_text = row.get("question_text_mr") or "हा प्रश्न मराठीत उपलब्ध नाही."
     lines = [
-        "╭━━━ <b>MPSC KATTA · TIMED TEST</b> ━━━╮",
+        "╭━━━ <b>एमपीएससी कट्टा · सराव चाचणी</b> ━━━╮",
         f"📚 <b>{esc(subject)}</b>",
-        f"🧩 <b>Question {position + 1} of {total}</b>     ✅ {metrics['attempted']} answered",
-        f"<code>{progress}</code>  <b>{round(100 * metrics['attempted'] / total) if total else 0}%</b>",
-        f"⏱ Total test time: <b>{format_duration(int(session['duration_seconds']))}</b>",
+        f"🧩 <b>प्रश्न {marathi_number(position + 1)} / {marathi_number(total)}</b>     ✅ {marathi_number(metrics['attempted'])} सोडवले",
+        f"<code>{progress}</code>  <b>{marathi_number(percent)}%</b>",
+        f"⏱ एकूण वेळ: <b>{format_duration(int(session['duration_seconds']))}</b>",
         timer_label,
         "━━━━━━━━━━━━━━━━━━━━",
-        esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or "Question unavailable"), 1050)),
+        esc(short(str(question_text), 1050)),
         "",
         option_lines(row),
         "",
     ]
     selected = sq.get("selected_option_key")
     if selected is not None:
-        lines.append("<i>Your response is saved. Moving to the next question…</i>")
+        lines.append("<i>तुमचे उत्तर जतन झाले आहे. पुढचा प्रश्न उघडत आहे…</i>")
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📤 Submit Test", callback_data=f"submitask:{session_id}")]
+            [InlineKeyboardButton("📤 चाचणी पूर्ण करा", callback_data=f"submitask:{session_id}")]
         ])
     else:
-        lines.append("<i>Select one option below. Your answer is saved immediately.</i>")
+        lines.append("<i>खालील पर्यायांपैकी एक निवडा. तुमचे उत्तर लगेच जतन होईल.</i>")
         keyboard = question_keyboard(session_id, position, answered=False)
-
     return "\n".join(lines), keyboard
-
 
 def render_submit_confirmation(session_id: str, user_id: int) -> str:
     assert state
     metrics = state.session_metrics(session_id)
     return (
-        "📤 <b>Submit this test?</b>\n\n"
-        f"✅ Answered: <b>{metrics['attempted']} / {metrics['total']}</b>\n"
-        f"⬜ Unanswered: <b>{metrics['unanswered']}</b>\n\n"
-        "Unanswered questions will remain blank. Once submitted, this test cannot be continued."
+        "📤 <b>चाचणी पूर्ण करायची आहे का?</b>\n\n"
+        f"✅ सोडवलेले प्रश्न: <b>{marathi_number(metrics['attempted'])} / {marathi_number(metrics['total'])}</b>\n"
+        f"⬜ उत्तर न दिलेले प्रश्न: <b>{marathi_number(metrics['unanswered'])}</b>\n\n"
+        "ज्या प्रश्नांची उत्तरे दिलेली नाहीत ते तसेच रिकामे राहतील. चाचणी पूर्ण केल्यानंतर पुन्हा बदल करता येणार नाहीत."
     )
-
 
 def render_result(summary: dict[str, Any]) -> str:
     reason = {
-        "manual": "Submitted by you",
-        "time_expired": "Time is over · Auto-submitted",
-        "all_answered": "All questions answered",
-    }.get(summary.get("finish_reason"), "Test submitted")
-    title = "⏰ <b>Time is over!</b>" if summary.get("finish_reason") == "time_expired" else "🏁 <b>Test submitted</b>"
+        "manual": "तुम्ही चाचणी पूर्ण केली.",
+        "time_expired": "वेळ संपल्यामुळे चाचणी आपोआप पूर्ण झाली.",
+        "all_answered": "तुम्ही सर्व प्रश्नांची उत्तरे दिली.",
+    }.get(summary.get("finish_reason"), "चाचणी पूर्ण झाली.")
+    title = "⏰ <b>वेळ संपली!</b>" if summary.get("finish_reason") == "time_expired" else "🏁 <b>चाचणी पूर्ण झाली</b>"
+    accuracy = marathi_number(f"{summary['accuracy']:.1f}")
+    percentage = marathi_number(f"{summary['percentage']:.1f}")
     return (
         f"{title}\n"
         f"<i>{reason}</i>\n\n"
-        "╭━━━ <b>YOUR RESULT</b> ━━━╮\n"
-        f"🧮 Total questions: <b>{summary['total']}</b>\n"
-        f"🏆 Final score: <b>{summary['correct']} / {summary['total']}</b>\n"
-        f"✅ Correct: <b>{summary['correct']}</b>\n"
-        f"❌ Incorrect: <b>{summary['incorrect']}</b>\n"
-        f"⬜ Unanswered: <b>{summary['unanswered']}</b>\n"
-        f"🎯 Accuracy: <b>{summary['accuracy']:.1f}%</b>\n"
-        f"📈 Overall score: <b>{summary['percentage']:.1f}%</b>\n"
-        f"⏱ Time used: <b>{format_duration(summary['elapsed_seconds'])}</b>\n"
+        "╭━━━ <b>तुमचा निकाल</b> ━━━╮\n"
+        f"🧮 एकूण प्रश्न: <b>{marathi_number(summary['total'])}</b>\n"
+        f"🏆 मिळालेले गुण: <b>{marathi_number(summary['correct'])} / {marathi_number(summary['total'])}</b>\n"
+        f"✅ बरोबर उत्तरे: <b>{marathi_number(summary['correct'])}</b>\n"
+        f"❌ चुकीची उत्तरे: <b>{marathi_number(summary['incorrect'])}</b>\n"
+        f"⬜ उत्तर न दिलेले: <b>{marathi_number(summary['unanswered'])}</b>\n"
+        f"🎯 सोडवलेल्या प्रश्नांतील अचूकता: <b>{accuracy}%</b>\n"
+        f"📈 एकूण गुणांची टक्केवारी: <b>{percentage}%</b>\n"
+        f"⏱ लागलेला वेळ: <b>{format_duration(summary['elapsed_seconds'])}</b>\n"
         "╰━━━━━━━━━━━━━━━━━━━━╯\n\n"
-        "Your result and progress have been saved."
+        "तुमचा निकाल आणि प्रगती जतन केली आहे."
     )
-
-
-
 
 def result_keyboard(session_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📖 View Answers", callback_data=f"review:{session_id}:0")],
-        [InlineKeyboardButton("🏠 Main Menu", callback_data="menu:home")],
+        [InlineKeyboardButton("📖 उत्तरे पाहा", callback_data=f"review:{session_id}:0")],
+        [InlineKeyboardButton("🏠 मुख्य मेनू", callback_data="menu:home")],
     ])
-
 
 def review_keyboard(session_id: str, position: int, total: int) -> InlineKeyboardMarkup:
     navigation = []
     if position > 0:
-        navigation.append(InlineKeyboardButton("⬅️ Previous", callback_data=f"review:{session_id}:{position - 1}"))
+        navigation.append(InlineKeyboardButton("⬅️ मागचा प्रश्न", callback_data=f"review:{session_id}:{position - 1}"))
     if position + 1 < total:
-        navigation.append(InlineKeyboardButton("Next ➡️", callback_data=f"review:{session_id}:{position + 1}"))
+        navigation.append(InlineKeyboardButton("पुढचा प्रश्न ➡️", callback_data=f"review:{session_id}:{position + 1}"))
     rows = [navigation] if navigation else []
-    rows.append([InlineKeyboardButton("↩️ Back to Result", callback_data=f"result:{session_id}")])
+    rows.append([InlineKeyboardButton("↩️ निकालाकडे परत जा", callback_data=f"result:{session_id}")])
     return InlineKeyboardMarkup(rows)
 
-
 def render_review_screen(session_id: str, user_id: int, position: int) -> tuple[str, InlineKeyboardMarkup]:
-    """Render one persisted question's selected answer and the correct answer."""
+    """पूर्ण झालेल्या चाचणीतील प्रत्येक प्रश्नाचा आढावा दाखवा."""
     assert bank and state
     session = state.session(session_id, user_id)
     if not session or session["status"] != "completed":
-        raise BankError("This test review is not available")
+        raise BankError("या चाचणीचा आढावा उपलब्ध नाही.")
     total = int(session["question_count"])
     if position < 0 or position >= total:
-        raise ValueError("Review question is out of range")
+        raise ValueError("प्रश्न क्रमांक योग्य नाही.")
     item = state.session_question(session_id, position)
     if not item:
-        raise BankError("Saved question review is missing")
+        raise BankError("जतन केलेली प्रश्नमाहिती सापडली नाही.")
     row = bank.question(item["question_id"])
     if not row:
-        raise BankError("Question is missing from the question bank")
+        raise BankError("प्रश्नसंचात हा प्रश्न सापडला नाही.")
 
     selected = item.get("selected_option_key")
     correct = str(row.get("correct_option_key") or "").upper()
     if selected is None:
-        status = "⚪ <b>NOT ANSWERED</b>"
-        your_answer = "Not answered"
+        status = "⚪ <b>उत्तर दिले नाही</b>"
+        your_answer = "उत्तर दिले नाही"
     elif (bool(item.get("is_correct")) if item.get("is_correct") is not None else str(selected).upper() == correct):
-        status = "✅ <b>YOUR ANSWER IS CORRECT</b>"
-        your_answer = f"{esc(selected)}. {esc(row.get(f'option_{str(selected).lower()}') or '')}"
+        status = "✅ <b>तुमचे उत्तर बरोबर आहे</b>"
+        your_answer = f"{option_label(selected)}. {esc(row.get(f'option_{str(selected).lower()}') or '')}"
     else:
-        status = "❌ <b>YOUR ANSWER IS INCORRECT</b>"
-        your_answer = f"{esc(selected)}. {esc(row.get(f'option_{str(selected).lower()}') or '')}"
+        status = "❌ <b>तुमचे उत्तर चुकले आहे</b>"
+        your_answer = f"{option_label(selected)}. {esc(row.get(f'option_{str(selected).lower()}') or '')}"
 
     option_rows = []
     for key in "ABCD":
         marker = "✅" if key == correct else ("❌" if key == str(selected).upper() else "▫️")
         option_rows.append(
-            f"{marker} <b>{key}.</b> {esc(short(str(row.get(f'option_{key.lower()}') or '—'), 230))}"
+            f"{marker} <b>{option_label(key)}.</b> {esc(short(str(row.get(f'option_{key.lower()}') or '—'), 230))}"
         )
-    correct_text = row.get(f"option_{correct.lower()}") if correct in "ABCD" else row.get("correct_answer_text")
-    explanation = row.get("explanation_mr") or row.get("explanation_en") or ""
+    correct_text = row.get(f"option_{correct.lower()}") if correct in "ABCD" else ""
+    explanation = row.get("explanation_mr") or ""
+    question_text = row.get("question_text_mr") or "हा प्रश्न मराठीत उपलब्ध नाही."
     lines = [
-        "╭━━━ <b>ANSWER REVIEW</b> ━━━╮",
-        f"🧩 <b>Question {position + 1} of {total}</b>",
+        "╭━━━ <b>उत्तरांचा आढावा</b> ━━━╮",
+        f"🧩 <b>प्रश्न {marathi_number(position + 1)} / {marathi_number(total)}</b>",
         status,
         "━━━━━━━━━━━━━━━━━━━━",
-        esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or "Question unavailable"), 1050)),
+        esc(short(str(question_text), 1050)),
         "",
         *option_rows,
         "",
-        f"<b>Your answer:</b> {your_answer}",
-        f"<b>Correct answer:</b> {esc(correct)}. {esc(short(str(correct_text or ''), 320))}",
+        f"<b>तुमचे उत्तर:</b> {your_answer}",
+        f"<b>योग्य उत्तर:</b> {option_label(correct)}. {esc(short(str(correct_text or ''), 320))}",
     ]
     if explanation:
-        lines.extend(["", "<b>Explanation</b>", esc(short(str(explanation), 500))])
-    lines.extend(["", f"<i>Review {position + 1} / {total} · Use Previous / Next to browse</i>"])
+        lines.extend(["", "<b>स्पष्टीकरण</b>", esc(short(str(explanation), 500))])
+    lines.extend(["", f"<i>प्रश्न {marathi_number(position + 1)} / {marathi_number(total)} · पुढे-मागे जाण्यासाठी बटणे वापरा</i>"])
     return "\n".join(lines), review_keyboard(session_id, position, total)
 
 def cancel_timer(application: Application, session_id: str) -> None:
@@ -373,17 +381,17 @@ async def _publish_session_screen_locked(application: Application, session_id: s
         return
     if session["status"] == "completed":
         summary = state.session_summary(session_id, user_id)
-        text = render_result(summary) if summary else "Test submitted."
+        text = render_result(summary) if summary else "चाचणी पूर्ण झाली."
         markup = result_keyboard(session_id) if summary else main_menu(user_id)
         forget_timer(application, session_id)
     elif session["status"] == "cancelled":
-        text = "This test was cancelled."
+        text = "ही चाचणी रद्द केली आहे."
         markup = main_menu(user_id)
         forget_timer(application, session_id)
     else:
         if session["deadline_at"] is not None and time.time() >= float(session["deadline_at"]):
             summary = state.submit_session(session_id, user_id, "time_expired")
-            text = render_result(summary) if summary else "Time is over. Test submitted."
+            text = render_result(summary) if summary else "वेळ संपली. चाचणी पूर्ण झाली."
             markup = result_keyboard(session_id) if summary else main_menu(user_id)
             forget_timer(application, session_id)
         else:
@@ -469,7 +477,7 @@ async def show_result_in_callback(query, application: Application, session_id: s
     assert state
     summary = state.session_summary(session_id, user_id)
     if not summary:
-        await query.edit_message_text("Test details could not be found.", reply_markup=main_menu(user_id))
+        await query.edit_message_text("चाचणीची माहिती सापडली नाही.", reply_markup=main_menu(user_id))
         return
     cancel_timer(application, session_id)
     await query.edit_message_text(
@@ -480,7 +488,7 @@ async def show_result_in_callback(query, application: Application, session_id: s
     )
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
         await send_private_notice(update)
         return
@@ -488,15 +496,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     assert user and state
     state.touch_user(user.id, user.username or "", user.first_name or "")
     await update.effective_message.reply_text(
-        "<b>Welcome to MPSC Katta 📚</b>\n\n"
-        "Choose a subject and the number of questions. The whole test gets one minute per question.\n"
-        "Your answers and progress are saved as you go.",
+        "<b>एमपीएससी कट्ट्यावर तुमचे स्वागत आहे! 📚</b>\n\n"
+        "विषय आणि प्रश्नांची संख्या निवडा. प्रत्येक प्रश्नासाठी एक मिनिट याप्रमाणे संपूर्ण चाचणीसाठी वेळ मिळेल.\n"
+        "तुमची उत्तरे आणि प्रगती आपोआप जतन होईल.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu(user.id),
     )
 
-
-async def subjects_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async async def subjects_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
         await send_private_notice(update)
         return
@@ -504,13 +511,12 @@ async def subjects_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if user and state:
         state.touch_user(user.id, user.username or "", user.first_name or "")
     await update.effective_message.reply_text(
-        "<b>📚 Select a subject</b>",
+        "<b>📚 विषय निवडा</b>",
         parse_mode=ParseMode.HTML,
         reply_markup=subject_keyboard(False),
     )
 
-
-async def quiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async async def quiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
         await send_private_notice(update)
         return
@@ -518,30 +524,25 @@ async def quiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if user and state:
         state.touch_user(user.id, user.username or "", user.first_name or "")
     await update.effective_message.reply_text(
-        "<b>📝 Choose a subject for your test</b>",
+        "<b>📝 चाचणीसाठी विषय निवडा</b>",
         parse_mode=ParseMode.HTML,
         reply_markup=subject_keyboard(True),
     )
 
-
-async def show_score(send_callable, user_id: int) -> None:
+async async def show_score(send_callable, user_id: int) -> None:
     assert state
     progress = state.progress(user_id)
-    accuracy = (
-        100 * progress["total_correct"] / progress["total_answered"]
-        if progress["total_answered"]
-        else 0
-    )
+    accuracy = 100 * progress["total_correct"] / progress["total_answered"] if progress["total_answered"] else 0
+    accuracy_text = marathi_number(f"{accuracy:.1f}")
     await send_callable(
-        "<b>📊 Your MPSC Progress</b>\n\n"
-        f"Questions attempted: <b>{progress['total_answered']}</b>\n"
-        f"Correct answers: <b>{progress['total_correct']}</b>\n"
-        f"Accuracy: <b>{accuracy:.1f}%</b>\n"
-        f"Completed tests: <b>{progress['completed_quizzes']}</b>",
+        "<b>📊 तुमची एमपीएससी तयारी</b>\n\n"
+        f"सोडवलेले प्रश्न: <b>{marathi_number(progress['total_answered'])}</b>\n"
+        f"बरोबर उत्तरे: <b>{marathi_number(progress['total_correct'])}</b>\n"
+        f"अचूकता: <b>{accuracy_text}%</b>\n"
+        f"पूर्ण केलेल्या चाचण्या: <b>{marathi_number(progress['completed_quizzes'])}</b>",
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu(user_id),
     )
-
 
 async def score_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
@@ -553,27 +554,28 @@ async def score_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await show_score(update.effective_message.reply_text, user.id)
 
 
-async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
         await send_private_notice(update)
         return
     await update.effective_message.reply_text(
-        "<b>MPSC Katta Test Help</b>\n\n"
-        "/start — Main menu\n"
-        "/subjects — Browse subjects\n"
-        "/quiz — Start a timed test\n"
-        "/score — Your saved progress\n"
-        "/cancel — Cancel the active test\n"
-        "/help — This help\n\n"
-        "Select a subject and question count. The entire test gets one minute per question: 5 questions = 5 minutes, 10 = 10 minutes, 20 = 20 minutes and 30 = 30 minutes. There is no separate per-question timer. The total deadline is enforced by the bot, not your phone clock. Each answer is saved immediately. You can submit early or let the timer submit automatically.\n\n"
-        "Your Telegram user ID, display name, selected answers and test results are stored in the local state database. The question bank remains read-only.\n\n"
-        "Note: structural database checks and answer-option links do not independently certify every fact against official MPSC final answer keys.",
+        "<b>एमपीएससी कट्टा — मदत</b>\n\n"
+        "/start — मुख्य मेनू उघडा\n"
+        "/subjects — विषय पाहा\n"
+        "/quiz — नवीन सराव चाचणी सुरू करा\n"
+        "/score — तुमची प्रगती पाहा\n"
+        "/cancel — सुरू असलेली चाचणी रद्द करा\n"
+        "/help — ही मदत पाहा\n\n"
+        "विषय निवडल्यानंतर प्रश्नांची संख्या ठरवा. प्रत्येक प्रश्नासाठी एक मिनिट याप्रमाणे संपूर्ण चाचणीसाठी वेळ मिळतो.\n"
+        "५ प्रश्न = ५ मिनिटे, १० प्रश्न = १० मिनिटे, २० प्रश्न = २० मिनिटे आणि ३० प्रश्न = ३० मिनिटे. प्रत्येक प्रश्नासाठी वेगळा वेळ नसतो.\n"
+        "तुम्ही दिलेले प्रत्येक उत्तर लगेच जतन होते. हवे तेव्हा चाचणी पूर्ण करू शकता. वेळ संपल्यावर चाचणी आपोआप पूर्ण होते.\n\n"
+        "तुमचा Telegram खाते क्रमांक, नाव, निवडलेली उत्तरे आणि चाचणीचे निकाल या बॉटच्या स्थानिक डेटाबेसमध्ये जतन होतात. प्रश्नांचा मूळ डेटाबेस बदलला जात नाही.\n\n"
+        "टीप: डेटाबेसची रचना आणि उत्तरांचे पर्याय तपासलेले असले तरी प्रत्येक उत्तराची MPSC च्या अधिकृत अंतिम उत्तरतालिकेशी स्वतंत्र पडताळणी झालेली असेलच असे नाही.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu(update.effective_user.id),
     )
 
-
-async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
         await send_private_notice(update)
         return
@@ -584,9 +586,11 @@ async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     cancelled = state.cancel_active(user.id)
     if active:
         cancel_timer(context.application, active["session_id"])
-    text = "Your active test was cancelled. Saved answers remain in your local progress totals." if cancelled else "You do not have an active test."
-    await update.effective_message.reply_text(text, reply_markup=main_menu(user.id))
-
+    message = (
+        "तुमची सुरू असलेली चाचणी रद्द केली आहे. आधी दिलेली उत्तरे आणि प्रगती जतन राहतील."
+        if cancelled else "सध्या सुरू असलेली कोणतीही चाचणी नाही."
+    )
+    await update.effective_message.reply_text(message, reply_markup=main_menu(user.id))
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
@@ -594,7 +598,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not query or not user:
         return
     if not private_only(update):
-        await query.answer("Use the bot in a private chat.", show_alert=True)
+        await query.answer("कृपया हा बॉट वैयक्तिक संदेशात वापरा.", show_alert=True)
         return
     assert bank and state
     state.touch_user(user.id, user.username or "", user.first_name or "")
@@ -603,7 +607,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     try:
         if data == "menu:home":
             await query.edit_message_text(
-                "<b>MPSC Katta 📚</b>\nChoose an option below:",
+                "<b>एमपीएससी कट्टा 📚</b>\nखालीलपैकी एक पर्याय निवडा:",
                 parse_mode=ParseMode.HTML,
                 reply_markup=main_menu(user.id),
             )
@@ -611,7 +615,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         if data == "menu:subjects":
             await query.edit_message_text(
-                "<b>📚 Select a subject</b>",
+                "<b>📚 विषय निवडा</b>",
                 parse_mode=ParseMode.HTML,
                 reply_markup=subject_keyboard(False),
             )
@@ -619,7 +623,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         if data == "menu:quiz":
             await query.edit_message_text(
-                "<b>📝 Choose a subject for your test</b>",
+                "<b>📝 चाचणीसाठी विषय निवडा</b>",
                 parse_mode=ParseMode.HTML,
                 reply_markup=subject_keyboard(True),
             )
@@ -631,8 +635,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         if data == "menu:help":
             await query.edit_message_text(
-                "Choose a subject, select the number of questions and time per question. "
-                "Answers are saved immediately. Use Submit Test to finish early, or the deadline will submit it automatically.",
+                "विषय आणि प्रश्नांची संख्या निवडा. प्रत्येक प्रश्नासाठी एक मिनिट याप्रमाणे वेळ मिळेल. "
+                "तुमची उत्तरे लगेच जतन होतात. हवे तेव्हा चाचणी पूर्ण करा; वेळ संपल्यावर ती आपोआप पूर्ण होईल.",
                 reply_markup=main_menu(user.id),
             )
             return
@@ -641,11 +645,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             slug = data.split(":", 1)[1]
             item = next((subject for subject in bank.subjects() if subject["slug"] == slug), None)
             if not item:
-                await query.edit_message_text("Subject not found.", reply_markup=subject_keyboard(False))
+                await query.edit_message_text("हा विषय सापडला नाही.", reply_markup=subject_keyboard(False))
                 return
             await query.edit_message_text(
-                f"<b>{esc(item['name_en'])} · {esc(item['name_mr'])}</b>\n\n"
-                f"Available MCQs: <b>{item['count']:,}</b>\n\nChoose the test length:",
+                f"<b>{esc(item['name_mr'] or 'इतर विषय')}</b>\n\n"
+                f"उपलब्ध प्रश्न: <b>{marathi_count(item['count'])}</b>\n\nचाचणीत किती प्रश्न हवेत ते निवडा:",
                 parse_mode=ParseMode.HTML,
                 reply_markup=length_keyboard(slug),
             )
@@ -656,13 +660,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             valid = {subject["slug"] for subject in bank.subjects()}
             if slug != "all" and slug not in valid:
                 await query.edit_message_text(
-                    "This subject is not available. Please choose again.",
+                    "हा विषय उपलब्ध नाही. कृपया पुन्हा निवडा.",
                     reply_markup=subject_keyboard(True),
                 )
                 return
-            title = "All Subjects" if slug == "all" else subject_title(slug)
+            title = "सर्व विषय" if slug == "all" else subject_title(slug)
             await query.edit_message_text(
-                f"<b>{esc(title)}</b>\n\nHow many questions do you want in this test?",
+                f"<b>{esc(title)}</b>\n\nचाचणीत किती प्रश्न हवेत?",
                 parse_mode=ParseMode.HTML,
                 reply_markup=length_keyboard(slug),
             )
@@ -672,11 +676,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             _, slug, raw_length = data.split(":", 2)
             length = int(raw_length)
             if length not in (5, 10, 20, 30):
-                raise ValueError("Unsupported test length")
+                raise ValueError("प्रश्नांची ही संख्या उपलब्ध नाही.")
             ids = bank.sample_question_ids(None if slug == "all" else slug, length)
             if len(ids) < length:
                 await query.edit_message_text(
-                    f"Only {len(ids)} unique questions are available for this selection.",
+                    f"या विषयासाठी सध्या {marathi_number(len(ids))} वेगळे प्रश्न उपलब्ध आहेत.",
                     reply_markup=main_menu(user.id),
                 )
                 return
@@ -693,7 +697,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             )
             rendered = render_quiz_screen(session_id, user.id)
             if not rendered:
-                raise BankError("Could not prepare the first test question")
+                raise BankError("पहिला प्रश्न तयार करता आला नाही.")
             text, markup = rendered
             await query.edit_message_text(
                 text,
@@ -712,7 +716,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             session = state.session(session_id, user.id)
             if not session or session["status"] != "active":
                 await query.edit_message_text(
-                    "There is no active test to resume.",
+                    "पुन्हा सुरू करण्यासाठी कोणतीही चाचणी उपलब्ध नाही.",
                     reply_markup=main_menu(user.id),
                 )
                 return
@@ -739,14 +743,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             parts = data.split(":")
             if len(parts) != 4:
                 await query.edit_message_text(
-                    "This quiz screen is outdated. Please use /start and resume your test.",
+                    "ही चाचणीची जुनी स्क्रीन आहे. /start वापरून चाचणी पुन्हा सुरू करा.",
                     reply_markup=main_menu(user.id),
                 )
                 return
             _, session_id, raw_position, selected = parts
             position = int(raw_position)
             if selected not in {"A", "B", "C", "D"}:
-                raise ValueError("Invalid option")
+                raise ValueError("निवडलेला पर्याय योग्य नाही.")
 
             # The timer and answer callback edit the same Telegram message.
             # Serialize them, then atomically persist the answer and advance.
@@ -764,7 +768,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                         )
                     else:
                         await query.edit_message_text(
-                            "This test is no longer active.",
+                            "ही चाचणी आता सुरू नाही.",
                             reply_markup=main_menu(user.id),
                         )
                     return
@@ -796,10 +800,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
                 item = state.session_question(session_id, position)
                 if not item:
-                    raise BankError("Current test item is missing")
+                    raise BankError("सध्याचा प्रश्न सापडला नाही.")
                 question = bank.question(item["question_id"])
                 if not question:
-                    raise BankError("Question is missing from the question bank")
+                    raise BankError("प्रश्नसंचात हा प्रश्न सापडला नाही.")
 
                 outcome = state.record_answer_and_advance(
                     session_id,
@@ -861,7 +865,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             session_id = data.split(":", 1)[1]
             summary = state.session_summary(session_id, user.id)
             if not summary:
-                await query.edit_message_text("Test result could not be found.", reply_markup=main_menu(user.id))
+                await query.edit_message_text("चाचणीचा निकाल सापडला नाही.", reply_markup=main_menu(user.id))
                 return
             await query.edit_message_text(
                 render_result(summary),
@@ -879,7 +883,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 if summary:
                     await show_result_in_callback(query, context.application, session_id, user.id)
                 else:
-                    await query.edit_message_text("This test has finished or was cancelled.", reply_markup=main_menu(user.id))
+                    await query.edit_message_text("ही चाचणी पूर्ण झाली आहे किंवा रद्द केली आहे.", reply_markup=main_menu(user.id))
                 return
             updated = state.advance(session_id, user.id)
             if not updated:
@@ -905,7 +909,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 if summary:
                     await show_result_in_callback(query, context.application, session_id, user.id)
                 else:
-                    await query.edit_message_text("There is no active test to submit.", reply_markup=main_menu(user.id))
+                    await query.edit_message_text("पूर्ण करण्यासाठी सुरू असलेली कोणतीही चाचणी नाही.", reply_markup=main_menu(user.id))
                 return
             if session["deadline_at"] is not None and time.time() >= float(session["deadline_at"]):
                 state.submit_session(session_id, user.id, "time_expired")
@@ -928,7 +932,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 if summary:
                     await show_result_in_callback(query, context.application, session_id, user.id)
                 else:
-                    await query.edit_message_text("This test is no longer active.", reply_markup=main_menu(user.id))
+                    await query.edit_message_text("ही चाचणी आता सुरू नाही.", reply_markup=main_menu(user.id))
                 return
             text, markup = rendered
             await query.edit_message_text(
@@ -945,13 +949,13 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await show_result_in_callback(query, context.application, session_id, user.id)
             return
 
-        await query.answer("Unknown action. Please use /start.", show_alert=True)
+        await query.answer("ही कृती ओळखता आली नाही. कृपया /start वापरा.", show_alert=True)
 
     except (ValueError, BankError) as exc:
         logger.warning("Callback rejected for user %s: %s", user.id, exc)
         try:
             await query.edit_message_text(
-                f"Could not process that action: {esc(exc)}",
+                "ही कृती पूर्ण करता आली नाही. कृपया पुन्हा प्रयत्न करा.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=main_menu(user.id),
             )
@@ -963,7 +967,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         logger.exception("Unhandled callback error")
         try:
             await query.edit_message_text(
-                "Something went wrong. Your already-saved answers are safe. Please use /start to resume.",
+                "काही अडचण आली. आतापर्यंत जतन केलेली उत्तरे सुरक्षित आहेत. /start वापरून चाचणी पुन्हा सुरू करा.",
                 reply_markup=main_menu(user.id),
             )
         except TelegramError:
@@ -997,7 +1001,7 @@ async def post_init(application: Application) -> None:
 def main() -> None:
     if not TOKEN:
         raise SystemExit(
-            "MPSC_TELEGRAM_BOT_TOKEN is missing. Create telegram_bot/.env from .env.example and set your BotFather token."
+            "MPSC_TELEGRAM_BOT_TOKEN उपलब्ध नाही. telegram_bot/.env.example ची प्रत telegram_bot/.env म्हणून तयार करून BotFather कडून मिळालेला टोकन त्यात भरा."
         )
     try:
         application = Application.builder().token(TOKEN).post_init(post_init).build()
@@ -1011,9 +1015,9 @@ def main() -> None:
         logger.info("Starting MPSC Katta Telegram bot polling")
         application.run_polling(allowed_updates=["message", "callback_query"])
     except BankError as exc:
-        raise SystemExit(f"Question bank validation failed: {exc}") from exc
+        raise SystemExit(f"प्रश्नसंच तपासणी अयशस्वी: {exc}") from exc
     except TelegramError as exc:
-        raise SystemExit(f"Telegram API error: {exc}") from exc
+        raise SystemExit(f"Telegram सेवेत त्रुटी: {exc}") from exc
 
 
 if __name__ == "__main__":
