@@ -4,10 +4,19 @@ import time
 import unittest
 from pathlib import Path
 
-from telegram_bot.storage import BotState
+from telegram_bot.storage import BotState, quiz_duration_seconds
 
 
 class BotStateTests(unittest.TestCase):
+    def test_total_test_duration_is_one_minute_per_question(self):
+        self.assertEqual(quiz_duration_seconds(5), 5 * 60)
+        self.assertEqual(quiz_duration_seconds(10), 10 * 60)
+        self.assertEqual(quiz_duration_seconds(20), 20 * 60)
+        self.assertEqual(quiz_duration_seconds(30), 30 * 60)
+        for invalid in (0, 1, 15, 50):
+            with self.assertRaises(ValueError):
+                quiz_duration_seconds(invalid)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "state.sqlite3"
