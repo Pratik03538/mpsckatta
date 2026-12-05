@@ -540,11 +540,14 @@ def battle_time_keyboard(draft_id: str) -> InlineKeyboardMarkup:
     ])
 
 
-def battle_invite_keyboard(challenge_id: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🤝 आव्हान स्वीकारा", callback_data=f"bacc:{challenge_id}")],
+def battle_invite_keyboard(challenge_id: str, bot_url: str | None = None) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton("🤝 Open Challenge स्वीकारा", callback_data=f"bacc:{challenge_id}")],
         [InlineKeyboardButton("✖️ आव्हान रद्द करा", callback_data=f"bcancel:{challenge_id}")],
-    ])
+    ]
+    if bot_url:
+        rows.append([InlineKeyboardButton("🤖 Challenger: बॉट उघडा", url=bot_url)])
+    return InlineKeyboardMarkup(rows)
 
 
 def battle_answer_keyboard(challenge_id: str, position: int) -> InlineKeyboardMarkup:
@@ -605,57 +608,72 @@ def render_battle_invite(challenge: dict[str, Any]) -> str:
     )
 
 
-def render_battle_question(challenge_id: str) -> tuple[str, InlineKeyboardMarkup] | None:
+def battle_confirm_keyboard(challenge_id: str, bot_url: str | None = None) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton("🚀 सामना सुरू करा", callback_data=f"bconfirm:{challenge_id}")]]
+    if bot_url:
+        rows.append([InlineKeyboardButton("🤖 दोन्ही खेळाडू: बॉट उघडा", url=bot_url)])
+    return InlineKeyboardMarkup(rows)
+
+
+def battle_private_result_keyboard(challenge_id: str, total: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📖 माझी उत्तरे आणि स्पष्टीकरण", callback_data=f"brev:{challenge_id}:0")],
+    ])
+
+
+def render_battle_player_question(challenge_id: str, user_id: int) -> tuple[str, InlineKeyboardMarkup] | None:
     assert bank and battle_state
     battle = battle_state.get_challenge(challenge_id)
-    if not battle or battle["status"] != "active":
+    player = battle_state.player(challenge_id, user_id)
+    if not battle or battle["status"] != "active" or not player or player["status"] != "active":
         return None
-    position = int(battle["current_index"])
-    question_id = battle["question_ids"][position]
-    row = bank.question(question_id)
+    position = int(player["current_index"])
+    row = bank.question(battle["question_ids"][position])
     if not row:
         raise BattleError("प्रश्नसंचात हा प्रश्न सापडला नाही.")
-
-    total = int(battle["question_count"])
-    remaining = max(
-        0,
-        math.ceil(float(battle["question_deadline_at"] or time.time()) - time.time()),
-    )
-    answers = {
-        int(item["user_id"])
-        for item in battle["answers"]
-        if int(item["position"]) == position
-    }
-    player_lines = []
-    for player in battle["players"]:
-        name = esc(player["display_name"])
-        if int(player["user_id"]) in answers:
-            player_lines.append(f"✅ <b>{name}</b> — उत्तर नोंदवले")
-        else:
-            player_lines.append(f"⏳ <b>{name}</b> — उत्तर बाकी")
-
+    remaining = max(0, math.ceil(float(player["question_deadline_at"] or time.time()) - time.time()))
     subject = row.get("subject_name_mr") or subject_title(battle.get("subject_slug"))
-    timer = f"⏱ <b>या प्रश्नासाठी उरलेला वेळ: {marathi_number(remaining)} सेकंद</b>"
+    timer = f"⏱ <b>तुमच्यासाठी उरलेला वेळ: {marathi_number(remaining)} सेकंद</b>"
     if remaining <= 10:
         timer = f"🚨 <b>शेवटचे {marathi_number(remaining)} सेकंद!</b>"
-
-    question_text = row.get("question_text_mr") or row.get("question_text_en") or "हा प्रश्न उपलब्ध नाही."
     lines = [
-        "╭━━━ <b>एमपीएससी कट्टा · बॅटल एरिना</b> ━━━╮",
-        "⚔️ <b>दोन खेळाडू · समान प्रश्न · समान वेळ</b>",
+        "╭━━━ <b>एमपीएससी कट्टा · तुमची बॅटल</b> ━━━╮",
+        f"⚔️ <b>{esc(battle['creator_name'])} विरुद्ध {esc(battle['opponent_name'] or 'प्रतिस्पर्धी')}</b>",
         f"📚 विषय: <b>{esc(subject)}</b>",
-        f"🧩 प्रश्न: <b>{marathi_number(position + 1)} / {marathi_number(total)}</b>",
-        timer,
-        "━━━━━━━━━━━━━━━━━━━━",
-        esc(short(str(question_text), 1150)),
-        "",
-        option_lines(row),
-        "",
-        *player_lines,
-        "",
-        "<i>दोघांची उत्तरे नोंदवल्यावरच पुढचा समान प्रश्न उघडेल. बरोबर की चूक हे निकालानंतरच दिसेल.</i>",
+        f"🧩 प्रश्न: <b>{marathi_number(position + 1)} / {marathi_number(battle['question_count'])}</b>",
+        f"⏱ प्रत्येक प्रश्नाची मर्यादा: <b>{marathi_number(battle['question_seconds'])} सेकंद</b>",
+        timer, "━━━━━━━━━━━━━━━━━━━━",
+        esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or "हा प्रश्न उपलब्ध नाही."), 1150)),
+        "", option_lines(row), "",
+        "<i>हे तुमचे स्वतंत्र स्क्रीन आहे. तुम्ही उत्तर दिल्यावर तुमचा पुढचा प्रश्न लगेच सुरू होईल; प्रतिस्पर्ध्याच्या उत्तराची वाट पाहावी लागणार नाही.</i>",
     ]
     return "\n".join(lines), battle_answer_keyboard(challenge_id, position)
+
+
+def render_battle_player_result(challenge_id: str, user_id: int) -> tuple[str, InlineKeyboardMarkup] | None:
+    assert battle_state
+    battle = battle_state.get_challenge(challenge_id)
+    player = battle_state.player(challenge_id, user_id)
+    if not battle or not player or player["status"] != "finished":
+        return None
+    lines = [
+        "╭━━━ <b>तुमची बॅटल सबमिशन पूर्ण!</b> ━━━╮",
+        f"✅ तुमचे गुण: <b>{marathi_number(player['correct_count'])} / {marathi_number(battle['question_count'])}</b>",
+        f"⏱ तुमचा उत्तरवेळ: <b>{format_battle_time(player['total_time_ms'])}</b>",
+    ]
+    if battle["status"] == "completed":
+        if battle["winner_id"] is None:
+            lines.append("\n🤝 <b>सामना बरोबरीत सुटला.</b>")
+        elif int(battle["winner_id"]) == int(user_id):
+            lines.append("\n🏆 <b>तुम्ही सामना जिंकला!</b>")
+        else:
+            lines.append("\n🏁 <b>सामना पूर्ण. प्रतिस्पर्धी विजेता ठरला.</b>")
+        lines.append("निकाल दोघांची सबमिशन पूर्ण झाल्यानंतर निश्चित झाला.")
+    else:
+        opponent = next((p for p in battle["players"] if int(p["user_id"]) != int(user_id)), None)
+        lines.append(f"\n⏳ <b>{esc(opponent['display_name'] if opponent else 'प्रतिस्पर्धी')}</b> अजून खेळत आहे. तुमची सबमिशन सुरक्षित आहे.")
+    lines.append("\nतुमची उत्तरे आणि स्पष्टीकरण फक्त या वैयक्तिक चॅटमध्ये दिसतील.")
+    return "\n".join(lines), battle_private_result_keyboard(challenge_id, int(battle["question_count"]))
 
 
 def render_battle_result(challenge_id: str) -> str:
@@ -695,124 +713,188 @@ def render_battle_result(challenge_id: str) -> str:
     return "\n".join(lines)
 
 
-def render_battle_review(challenge_id: str, position: int) -> tuple[str, InlineKeyboardMarkup]:
+def render_battle_review(challenge_id: str, position: int, user_id: int) -> tuple[str, InlineKeyboardMarkup]:
     assert bank and battle_state
-    review = battle_state.answer_review(challenge_id, position)
+    review = battle_state.answer_review_for_player(challenge_id, user_id, position)
     if not review:
-        raise BattleError("उत्तरांचा आढावा उपलब्ध नाही.")
+        raise BattleError("तुमची सबमिशन पूर्ण झाल्यानंतरच स्वतःची उत्तरे पाहता येतील.")
     row = bank.question(review["question_id"])
     if not row:
         raise BattleError("प्रश्नसंचात हा प्रश्न सापडला नाही.")
+    answer = review.get("player") or {}
+    selected = answer.get("selected_option_key")
     correct = str(row.get("correct_option_key") or "").upper()
-    your_lines = []
-    for player in review["players"]:
-        selected = player.get("selected_option_key")
-        selected_text = (
-            "वेळेत उत्तर दिले नाही"
-            if selected is None
-            else f"{option_label(selected)}. {esc(row.get(f'option_{str(selected).lower()}') or '')}"
-        )
-        status = "✅ बरोबर" if player.get("is_correct") == 1 else (
-            "⚪ उत्तर नाही" if selected is None else "❌ चूक"
-        )
-        your_lines.append(
-            f"👤 <b>{esc(player['display_name'])}</b>\n"
-            f"उत्तर: {selected_text}\nस्थिती: {status}\n"
-            f"वेळ: {format_battle_time(player['elapsed_ms'])}"
-        )
+    status = "⚪ वेळेत उत्तर दिले नाही" if selected is None else (
+        "✅ तुमचे उत्तर बरोबर" if answer.get("is_correct") == 1 else "❌ तुमचे उत्तर चुकले"
+    )
+    option_rows = []
+    for key in "ABCD":
+        marker = "✅" if key == correct else ("🔘" if key == str(selected).upper() else "▫️")
+        option_rows.append(f"{marker} <b>{option_label(key)}.</b> {esc(short(str(row.get(f'option_{key.lower()}') or '—'), 230))}")
     correct_text = row.get(f"option_{correct.lower()}") if correct in "ABCD" else ""
     explanation = row.get("explanation_mr") or ""
     lines = [
-        "╭━━━ <b>बॅटल प्रश्नांचा आढावा</b> ━━━╮",
+        "╭━━━ <b>तुमच्या बॅटल उत्तरांचा खाजगी आढावा</b> ━━━╮",
         f"🧩 प्रश्न {marathi_number(position + 1)} / {marathi_number(review['question_count'])}",
+        f"<b>{status}</b>",
         esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or ""), 1100)),
-        "",
-        option_lines(row),
-        "",
-        *your_lines,
-        "",
+        "", *option_rows, "",
+        f"<b>तुमचे उत्तर:</b> {option_label(selected) if selected else 'उत्तर दिले नाही'}",
         f"<b>योग्य उत्तर:</b> {option_label(correct)}. {esc(short(str(correct_text or ''), 320))}",
+        f"<b>तुमचा वेळ:</b> {format_battle_time(answer.get('elapsed_ms', 0))}",
     ]
     if explanation:
         lines.extend(["", "<b>स्पष्टीकरण</b>", esc(short(str(explanation), 550))])
-    return "\n".join(lines), battle_review_keyboard(
-        challenge_id, position, int(review["question_count"])
-    )
+    return "\n".join(lines), battle_review_keyboard(challenge_id, position, int(review["question_count"]))
+
+
+def render_public_battle_status(challenge: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup | None]:
+    status = str(challenge["status"])
+    if status == "pending":
+        return render_battle_invite(challenge), battle_invite_keyboard(str(challenge["challenge_id"]))
+    if status == "accepted":
+        return (
+            "⚔️ <b>Open Challenge स्वीकारले गेले!</b>\n\n"
+            f"👤 Challenger: <b>{esc(challenge['creator_name'])}</b>\n"
+            f"🤝 Opponent: <b>{esc(challenge.get('opponent_name') or 'खेळाडू')}</b>\n"
+            "⏳ Challenger ने private bot chat मधून सामना सुरू करण्याची confirm करायची आहे.\n"
+            "दोन्ही खेळाडूंचे प्रश्न, timer आणि progress स्वतंत्र private feed मध्ये असतील.",
+            None,
+        )
+    if status == "active":
+        return (
+            "⚔️ <b>बॅटल सुरू झाली!</b>\n\n"
+            f"👤 {esc(challenge['creator_name'])} विरुद्ध {esc(challenge.get('opponent_name') or 'प्रतिस्पर्धी')}\n"
+            "दोन्ही खेळाडूंचे प्रश्न, timer आणि progress त्यांच्या स्वतंत्र private chat मध्ये चालू आहेत.\n"
+            "या ग्रुपमध्ये प्रश्न किंवा उत्तरे दाखवली जाणार नाहीत.",
+            None,
+        )
+    if status == "completed":
+        return render_battle_result(str(challenge["challenge_id"])), None
+    if status in {"cancelled", "expired"}:
+        return "हे खुले आव्हान रद्द झाले आहे किंवा त्याची वेळ संपली आहे.", None
+    return "बॅटलची स्थिती उपलब्ध नाही.", None
 
 
 async def publish_battle_screen(application: Application, challenge_id: str) -> None:
+    """Update public challenge card only; never publish questions or answer review."""
     assert battle_state
     battle = battle_state.get_challenge(challenge_id)
     if not battle or not battle.get("message_id"):
         return
-    if battle["status"] == "active":
-        rendered = render_battle_question(challenge_id)
-        if not rendered:
-            return
-        text, markup = rendered
-    elif battle["status"] == "completed":
-        text, markup = render_battle_result(challenge_id), InlineKeyboardMarkup([
-            [InlineKeyboardButton("📖 उत्तरे आणि स्पष्टीकरण पाहा", callback_data=f"brev:{challenge_id}:0")]
-        ])
-    elif battle["status"] in {"cancelled", "expired"}:
-        text = "हे आव्हान रद्द केले आहे किंवा स्वीकारण्याची वेळ संपली आहे."
-        markup = None
-    else:
-        return
-
+    text, markup = render_public_battle_status(battle)
+    if battle["status"] == "accepted":
+        url = await battle_bot_deep_link(application.bot, challenge_id)
+        if url:
+            markup = InlineKeyboardMarkup([[InlineKeyboardButton("🤖 दोन्ही खेळाडू: बॉटमध्ये /start उघडा", url=url)]])
     try:
         await application.bot.edit_message_text(
-            chat_id=int(battle["chat_id"]),
-            message_id=int(battle["message_id"]),
-            text=text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=markup,
+            chat_id=int(battle["chat_id"]), message_id=int(battle["message_id"]),
+            text=text, parse_mode=ParseMode.HTML, reply_markup=markup,
             disable_web_page_preview=True,
         )
     except BadRequest as exc:
         if "message is not modified" not in str(exc).lower():
-            logger.info("बॅटल स्क्रीन बदलता आली नाही (%s): %s", challenge_id, exc)
+            logger.info("बॅटल सार्वजनिक कार्ड बदलता आले नाही (%s): %s", challenge_id, exc)
     except TelegramError:
-        logger.exception("बॅटल स्क्रीन अद्ययावत करता आली नाही: %s", challenge_id)
+        logger.exception("बॅटल सार्वजनिक कार्ड अद्ययावत करता आली नाही: %s", challenge_id)
 
 
-async def battle_timer_loop(application: Application, challenge_id: str) -> None:
+async def publish_battle_player_screen(application: Application, challenge_id: str, user_id: int) -> None:
+    assert battle_state
+    battle = battle_state.get_challenge(challenge_id)
+    player = battle_state.player(challenge_id, user_id)
+    if not battle or not player:
+        return
+    if player["status"] == "active":
+        rendered = render_battle_player_question(challenge_id, user_id)
+    elif player["status"] == "finished":
+        rendered = render_battle_player_result(challenge_id, user_id)
+    else:
+        rendered = None
+    if not rendered:
+        return
+    text, markup = rendered
+    message_id = player.get("message_id")
+    try:
+        if message_id:
+            await application.bot.edit_message_text(chat_id=int(user_id), message_id=int(message_id),
+                text=text, parse_mode=ParseMode.HTML, reply_markup=markup, disable_web_page_preview=True)
+        else:
+            sent = await application.bot.send_message(chat_id=int(user_id), text=text, parse_mode=ParseMode.HTML,
+                reply_markup=markup, disable_web_page_preview=True)
+            battle_state.set_player_message_id(challenge_id, user_id, sent.message_id)
+    except BadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            logger.info("खाजगी बॅटल स्क्रीन बदलता आली नाही (%s/%s): %s", challenge_id, user_id, exc)
+    except TelegramError:
+        logger.exception("खाजगी बॅटल स्क्रीन पाठवता/बदलता आली नाही (%s/%s)", challenge_id, user_id)
+
+
+def schedule_battle_player_timer(application: Application, challenge_id: str, user_id: int) -> None:
+    tasks = application.bot_data.setdefault("battle_timer_tasks", {})
+    key = (challenge_id, int(user_id))
+    current = tasks.get(key)
+    if current and not current.done():
+        return
+    tasks[key] = application.create_task(
+        battle_player_timer_loop(application, challenge_id, int(user_id)),
+        name=f"mpsc-battle-player-timer-{challenge_id}-{user_id}",
+    )
+
+
+async def battle_player_timer_loop(application: Application, challenge_id: str, user_id: int) -> None:
     try:
         while True:
             assert battle_state
-            async with battle_lock(application, challenge_id):
-                battle = battle_state.get_challenge(challenge_id)
-                if not battle or battle["status"] != "active":
-                    return
-                if time.time() >= float(battle["question_deadline_at"]):
-                    battle_state.advance_expired_question(challenge_id)
-                await publish_battle_screen(application, challenge_id)
-                latest = battle_state.get_challenge(challenge_id)
-                if not latest or latest["status"] != "active":
-                    return
+            battle = battle_state.get_challenge(challenge_id)
+            player = battle_state.player(challenge_id, user_id)
+            if not battle or not player:
+                return
+            if player["status"] == "active":
+                if player.get("question_deadline_at") and time.time() >= float(player["question_deadline_at"]):
+                    battle_state.advance_player_timeout(challenge_id, user_id)
+                await publish_battle_player_screen(application, challenge_id, user_id)
+            else:
+                await publish_battle_player_screen(application, challenge_id, user_id)
+                if battle["status"] == "completed":
+                    for item in battle["players"]:
+                        await publish_battle_player_screen(application, challenge_id, int(item["user_id"]))
+                    await publish_battle_screen(application, challenge_id)
+                return
+            latest = battle_state.get_challenge(challenge_id)
+            latest_player = battle_state.player(challenge_id, user_id)
+            if not latest or latest["status"] == "completed":
+                if latest:
+                    for item in latest["players"]:
+                        await publish_battle_player_screen(application, challenge_id, int(item["user_id"]))
+                    await publish_battle_screen(application, challenge_id)
+                return
+            if not latest_player or latest_player["status"] != "active":
+                return
             await asyncio.sleep(1)
     except asyncio.CancelledError:
         raise
     except Exception:
-        logger.exception("बॅटलची वेळ मोजताना अडचण आली: %s", challenge_id)
+        logger.exception("वैयक्तिक बॅटल timer मध्ये अडचण (%s/%s)", challenge_id, user_id)
 
 
 def schedule_battle_timer(application: Application, challenge_id: str) -> None:
-    tasks = application.bot_data.setdefault("battle_timer_tasks", {})
-    current = tasks.get(challenge_id)
-    if current and not current.done():
-        return
-    tasks[challenge_id] = application.create_task(
-        battle_timer_loop(application, challenge_id),
-        name=f"mpsc-battle-timer-{challenge_id}",
-    )
+    assert battle_state
+    battle = battle_state.get_challenge(challenge_id)
+    if battle:
+        for player in battle["players"]:
+            if player["status"] == "active":
+                schedule_battle_player_timer(application, challenge_id, int(player["user_id"]))
 
 
 def cancel_battle_timer(application: Application, challenge_id: str) -> None:
     tasks = application.bot_data.setdefault("battle_timer_tasks", {})
-    task = tasks.pop(challenge_id, None)
-    if task and not task.done():
-        task.cancel()
+    for key, task in list(tasks.items()):
+        if isinstance(key, tuple) and key[0] == challenge_id:
+            tasks.pop(key, None)
+            if task and not task.done():
+                task.cancel()
 
 
 async def battle_expiry_loop(application: Application, challenge_id: str, expires_at: float) -> None:
@@ -854,6 +936,70 @@ async def channel_member_verified(bot, chat_id: int, user_id: int) -> bool:
     if status in {"member", "administrator", "creator"}:
         return True
     return status == "restricted" and bool(getattr(member, "is_member", False))
+
+
+async def battle_bot_deep_link(bot, challenge_id: str) -> str | None:
+    try:
+        me = await bot.get_me()
+        return f"https://t.me/{me.username}?start=battle_{challenge_id}" if me.username else None
+    except TelegramError:
+        return None
+
+
+async def notify_player_battle_ready(application: Application, challenge_id: str, user_id: int, text: str, reply_markup=None) -> bool:
+    assert battle_state
+    try:
+        await application.bot.send_message(chat_id=int(user_id), text=text, parse_mode=ParseMode.HTML,
+            reply_markup=reply_markup, disable_web_page_preview=True)
+    except TelegramError:
+        return False
+    battle_state.set_player_ready(challenge_id, user_id, True)
+    return True
+
+
+async def send_challenger_confirm_prompt(application: Application, challenge: dict[str, Any]) -> bool:
+    challenge_id = str(challenge["challenge_id"])
+    url = await battle_bot_deep_link(application.bot, challenge_id)
+    return await notify_player_battle_ready(application, challenge_id, int(challenge["creator_id"]),
+        "✅ <b>तुमचे Open Challenge स्वीकारले गेले!</b>\n\nप्रतिस्पर्धी तयार आहे. दोघांचे स्वतंत्र private test सुरू करण्यासाठी खाली <b>सामना सुरू करा</b> confirm करा.",
+        battle_confirm_keyboard(challenge_id, url))
+
+
+async def start_private_battle(application: Application, challenge_id: str, creator_id: int) -> tuple[bool, str]:
+    assert battle_state
+    outcome = battle_state.start_challenge(challenge_id, creator_id)
+    if not outcome.get("started"):
+        return False, str(outcome.get("reason") or "not_ready")
+    await publish_battle_screen(application, challenge_id)
+    for player_id in outcome["players"]:
+        await publish_battle_player_screen(application, challenge_id, int(player_id))
+    schedule_battle_timer(application, challenge_id)
+    return True, "started"
+
+
+async def handle_battle_start_payload(update: Update, context: ContextTypes.DEFAULT_TYPE, user) -> None:
+    if not context.args or not context.args[0].startswith("battle_") or not battle_state:
+        return
+    challenge_id = context.args[0][7:]
+    challenge = battle_state.get_challenge(challenge_id)
+    player = battle_state.player(challenge_id, user.id) if challenge else None
+    if not challenge or not player:
+        await update.effective_message.reply_text("हे बॅटल आव्हान तुमच्यासाठी नाही किंवा त्याची वेळ संपली आहे.")
+        return
+    battle_state.set_player_ready(challenge_id, user.id, True)
+    challenge = battle_state.get_challenge(challenge_id)
+    if challenge["status"] == "pending":
+        await update.effective_message.reply_text("✅ तुमचे private bot chat तयार आहे. Open Challenge स्वीकारणाऱ्या प्रतिस्पर्ध्याची वाट पाहत आहोत.")
+    elif challenge["status"] == "accepted" and int(challenge["creator_id"]) == int(user.id):
+        await update.effective_message.reply_text("प्रतिस्पर्धीने आव्हान स्वीकारले आहे. सामना सुरू करण्यासाठी confirm करा.",
+            reply_markup=battle_confirm_keyboard(challenge_id))
+    elif challenge["status"] == "accepted":
+        await update.effective_message.reply_text("✅ तुम्ही private battle साठी तयार आहात. Challenger च्या confirm ची वाट पाहा.")
+    elif challenge["status"] == "active":
+        schedule_battle_timer(context.application, challenge_id)
+        await publish_battle_player_screen(context.application, challenge_id, user.id)
+    elif challenge["status"] == "completed":
+        await publish_battle_player_screen(context.application, challenge_id, user.id)
 
 
 async def battle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -927,7 +1073,7 @@ async def battlepanel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 "╭━━━ <b>एमपीएससी कट्टा · बॅटल एरिना</b> ━━━╮\n"
                 "⚔️ <b>तुमच्या ज्ञानाची स्पर्धा करा!</b>\n\n"
                 "खालील बटण दाबून विषय, प्रत्येक प्रश्नाचा वेळ (३० / ४५ / ६० सेकंद) आणि ५ / १० / १५ प्रश्न निवडा. चॅनेलमधील दुसरा सदस्य फक्त खुले आव्हान स्वीकारेल.\n"
-                "दोघांनाही एकच प्रश्न एकाच वेळी मिळेल."
+                "प्रत्येक खेळाडूला स्वतंत्र private प्रश्नपत्रिका, स्वतंत्र timer आणि progress मिळेल. स्वीकारल्यानंतर challenger च्या confirm वर सामना सुरू होईल."
             ),
             parse_mode=ParseMode.HTML,
             reply_markup=battle_panel_keyboard(channel.id),
@@ -1051,15 +1197,16 @@ async def handle_battle_callback(query, context: ContextTypes.DEFAULT_TYPE, user
         if not challenge:
             await query.answer("आव्हान तयार करता आले नाही.", show_alert=True)
             return
+        bot_url = await battle_bot_deep_link(context.bot, challenge_id)
         text = render_battle_invite(challenge)
-        await query.answer("आव्हान तयार झाले!")
+        await query.answer("Open Challenge तयार झाले!")
         battle_state.set_message_id(challenge_id, message.message_id)
-        await query.edit_message_text(
-            text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=battle_invite_keyboard(challenge_id),
-            disable_web_page_preview=True,
-        )
+        await query.edit_message_text(text, parse_mode=ParseMode.HTML,
+            reply_markup=battle_invite_keyboard(challenge_id, bot_url), disable_web_page_preview=True)
+        creator_ready = await notify_player_battle_ready(context.application, challenge_id, user.id,
+            "✅ <b>तुमचे Open Challenge ग्रुपमध्ये पाठवले आहे.</b>\n\nआता प्रतिस्पर्ध्याची वाट पाहा. स्वीकारल्यानंतर तुम्हाला सामना सुरू करण्यासाठी confirm करावे लागेल.")
+        if not creator_ready:
+            logger.info("Challenger %s has not opened the bot in private yet", user.id)
         schedule_battle_expiry(
             context.application,
             challenge_id,
@@ -1085,121 +1232,112 @@ async def handle_battle_callback(query, context: ContextTypes.DEFAULT_TYPE, user
         challenge_id = data.split(":", 1)[1]
         battle = battle_state.get_challenge(challenge_id)
         if not battle:
-            await query.answer("हे आव्हान सापडले नाही.", show_alert=True)
-            return
+            await query.answer("हे आव्हान सापडले नाही.", show_alert=True); return
         if int(battle["chat_id"]) != int(chat.id) or int(battle["message_id"] or 0) != int(message.message_id):
-            await query.answer("ही आव्हानाची जुनी किंवा दुसऱ्या ग्रुपमधील लिंक आहे.", show_alert=True)
-            return
+            await query.answer("ही आव्हानाची जुनी किंवा दुसऱ्या ग्रुपमधील लिंक आहे.", show_alert=True); return
         if battle["chat_type"] == "channel" and not await channel_member_verified(context.bot, chat.id, user.id):
-            await query.answer("आव्हान स्वीकारण्यासाठी चॅनेलचे सदस्य असणे आवश्यक आहे.", show_alert=True)
-            return
-        outcome = battle_state.accept_challenge(
-            challenge_id,
-            user.id,
-            user.full_name or user.first_name or "खेळाडू",
-        )
+            await query.answer("आव्हान स्वीकारण्यासाठी चॅनेलचे सदस्य असणे आवश्यक आहे.", show_alert=True); return
+        outcome = battle_state.accept_challenge(challenge_id, user.id, user.full_name or user.first_name or "खेळाडू")
         if not outcome["accepted"]:
-            messages = {
-                "self": "तुम्ही स्वतःचे आव्हान स्वीकारू शकत नाही.",
-                "expired": "या आव्हानाची वेळ संपली आहे.",
-                "active": "हे आव्हान दुसऱ्या सदस्याने आधीच स्वीकारले आहे.",
-                "completed": "ही लढत पूर्ण झाली आहे.",
-                "cancelled": "हे आव्हान रद्द केले आहे.",
-            }
-            await query.answer(messages.get(outcome["reason"], "हे आव्हान स्वीकारता येत नाही."), show_alert=True)
-            if outcome["reason"] == "expired":
-                await publish_battle_screen(context.application, challenge_id)
-            return
-        cancel_battle_expiry(context.application, challenge_id)
-        await query.answer("लढत सुरू झाली!")
-        await publish_battle_screen(context.application, challenge_id)
-        schedule_battle_timer(context.application, challenge_id)
+            messages = {"self":"तुम्ही स्वतःचे आव्हान स्वीकारू शकत नाही.","expired":"या आव्हानाची वेळ संपली आहे.",
+                "accepted":"हे आव्हान आधीच स्वीकारले गेले आहे.","active":"ही बॅटल आधीच सुरू झाली आहे.",
+                "completed":"ही लढत पूर्ण झाली आहे.","cancelled":"हे आव्हान रद्द केले आहे."}
+            await query.answer(messages.get(outcome["reason"],"हे आव्हान स्वीकारता येत नाही."),show_alert=True); return
+        cancel_battle_expiry(context.application,challenge_id)
+        accepted=battle_state.get_challenge(challenge_id)
+        schedule_battle_expiry(context.application,challenge_id,float(accepted["accepted_at"])+CHALLENGE_TTL_SECONDS)
+        url=await battle_bot_deep_link(context.bot,challenge_id)
+        opponent_ready=await notify_player_battle_ready(context.application,challenge_id,user.id,
+            "✅ <b>तुम्ही Open Challenge स्वीकारले आहे.</b>\n\nआता challenger सामना सुरू करण्यासाठी confirm करेल. तोपर्यंत private chat मध्ये प्रतीक्षा करा.")
+        if not opponent_ready and url:
+            await query.answer("स्वीकारले! Private test मिळण्यासाठी बॉट उघडा.",url=url)
+        else:
+            await query.answer("स्वीकारले! Challenger च्या start confirmation ची वाट पाहा.")
+        await publish_battle_screen(context.application,challenge_id)
+        if not await send_challenger_confirm_prompt(context.application,accepted):
+            logger.info("Challenger %s needs private /start for battle %s",accepted["creator_id"],challenge_id)
+        return
+
+    if data.startswith("bconfirm:"):
+        challenge_id=data.split(":",1)[1]
+        if not private_only(update) or int(chat.id)!=int(user.id):
+            await query.answer("सामना फक्त बॉटच्या private chat मधून सुरू करता येईल.",show_alert=True); return
+        challenge=battle_state.get_challenge(challenge_id)
+        if not challenge or int(challenge["creator_id"])!=int(user.id):
+            await query.answer("फक्त challenger सामना सुरू करू शकतो.",show_alert=True); return
+        battle_state.set_player_ready(challenge_id,user.id,True)
+        started,reason=await start_private_battle(context.application,challenge_id,user.id)
+        if not started:
+            message="दोन्ही खेळाडूंनी बॉटमध्ये /start उघडणे आवश्यक आहे. Group challenge card वरील bot link opponent ला पाठवा." if reason=="not_ready" else f"सामना सुरू करता आला नाही: {reason}"
+            await query.answer(message,show_alert=True); return
+        await query.answer("सामना सुरू झाला! तुमची स्वतंत्र प्रश्नपत्रिका private chat मध्ये उघडली.")
         return
 
     if data.startswith("bans:"):
-        _, challenge_id, raw_position, selected = data.split(":", 3)
-        position = int(raw_position)
-        async with battle_lock(context.application, challenge_id):
-            battle = battle_state.get_challenge(challenge_id)
-            if not battle:
-                await query.answer("ही लढत सापडली नाही.", show_alert=True)
-                return
-            if int(battle["chat_id"]) != int(chat.id) or int(battle["message_id"] or 0) != int(message.message_id):
-                await query.answer("ही लढतीची जुनी स्क्रीन आहे.", show_alert=True)
-                return
-            if battle["status"] != "active":
-                await query.answer("ही लढत पूर्ण झाली आहे.", show_alert=True)
-                return
-            if time.time() >= float(battle["question_deadline_at"]):
-                battle_state.advance_expired_question(challenge_id)
-                await query.answer("या प्रश्नाची वेळ संपली. पुढचा प्रश्न उघडत आहे.")
-                await publish_battle_screen(context.application, challenge_id)
-                latest = battle_state.get_challenge(challenge_id)
-                if latest and latest["status"] == "completed":
-                    cancel_battle_timer(context.application, challenge_id)
-                return
-            question_id = battle["question_ids"][position]
-            row = bank.question(question_id)
+        _,challenge_id,raw_position,selected=data.split(":",3)
+        if not private_only(update) or int(chat.id)!=int(user.id):
+            await query.answer("प्रश्नांची उत्तरे फक्त तुमच्या वैयक्तिक बॉट चॅटमध्ये देता येतील.",show_alert=True); return
+        position=int(raw_position)
+        async with battle_lock(context.application,challenge_id):
+            battle=battle_state.get_challenge(challenge_id)
+            player=battle_state.player(challenge_id,user.id)
+            if not battle or not player:
+                await query.answer("या बॅटलमध्ये तुम्ही खेळाडू नाही.",show_alert=True); return
+            if battle["status"]!="active":
+                await query.answer("ही बॅटल सुरू नाही किंवा पूर्ण झाली आहे.",show_alert=True); return
+            if player["status"]!="active":
+                await query.answer("तुमची बॅटल सबमिशन आधीच पूर्ण झाली आहे.",show_alert=True); return
+            if int(player["message_id"] or 0)!=int(message.message_id):
+                await query.answer("ही तुमची जुनी प्रश्न स्क्रीन आहे. नवीन private स्क्रीन उघडा.",show_alert=True); return
+            if position!=int(player["current_index"]):
+                await query.answer("हा जुना प्रश्न आहे. तुमचा सध्याचा प्रश्न उघडा.",show_alert=True)
+                await publish_battle_player_screen(context.application,challenge_id,user.id); return
+            row=bank.question(battle["question_ids"][position])
             if not row:
-                await query.answer("प्रश्नसंचात हा प्रश्न सापडला नाही.", show_alert=True)
-                return
-            outcome = battle_state.record_answer(
-                challenge_id,
-                user.id,
-                position,
-                selected,
-                selected == str(row.get("correct_option_key") or "").upper(),
-            )
+                await query.answer("प्रश्नसंचात हा प्रश्न सापडला नाही.",show_alert=True); return
+            outcome=battle_state.record_player_answer(challenge_id,user.id,position,selected,
+                selected==str(row.get("correct_option_key") or "").upper())
             if not outcome["accepted"]:
-                messages = {
-                    "not_player": "या लढतीत तुम्ही खेळाडू नाही.",
-                    "duplicate": "तुमचे उत्तर आधीच नोंदवले आहे.",
-                    "stale_question": "हा प्रश्न बदलला आहे. सध्याच्या प्रश्नाचे उत्तर द्या.",
-                    "already_finished": "तुमची उत्तरे पूर्ण झाली आहेत.",
-                    "question_expired": "या प्रश्नाची वेळ संपली आहे.",
-                }
-                await query.answer(messages.get(outcome["reason"], "हे उत्तर स्वीकारता आले नाही."), show_alert=True)
-                if outcome["reason"] == "stale_question":
-                    await publish_battle_screen(context.application, challenge_id)
-                return
-            await query.answer("तुमचे उत्तर नोंदवले.")
-            await publish_battle_screen(context.application, challenge_id)
-            latest = battle_state.get_challenge(challenge_id)
-            if latest and latest["status"] == "completed":
-                cancel_battle_timer(context.application, challenge_id)
+                msgs={"not_player":"या बॅटलमध्ये तुम्ही खेळाडू नाही.","duplicate":"तुमचे उत्तर आधीच नोंदवले आहे.",
+                    "stale_question":"हा जुना प्रश्न आहे.","already_finished":"तुमची बॅटल पूर्ण झाली आहे.",
+                    "question_expired":"या प्रश्नाची वेळ संपली आहे."}
+                await query.answer(msgs.get(outcome["reason"],"उत्तर स्वीकारता आले नाही."),show_alert=True)
+                if outcome["reason"]=="question_expired": battle_state.advance_player_timeout(challenge_id,user.id)
+                await publish_battle_player_screen(context.application,challenge_id,user.id); return
+            await query.answer("तुमचे उत्तर जतन झाले. तुमचा पुढचा प्रश्न सुरू होत आहे.")
+            await publish_battle_player_screen(context.application,challenge_id,user.id)
+            latest=battle_state.get_challenge(challenge_id)
+            if latest and latest["status"]=="completed":
+                cancel_battle_timer(context.application,challenge_id)
+                for p in latest["players"]:
+                    await publish_battle_player_screen(context.application,challenge_id,int(p["user_id"]))
+                await publish_battle_screen(context.application,challenge_id)
+            else:
+                schedule_battle_timer(context.application,challenge_id)
         return
 
     if data.startswith("brev:"):
-        _, challenge_id, raw_position = data.split(":", 2)
+        if not private_only(update) or int(chat.id)!=int(user.id):
+            await query.answer("उत्तरांचा आढावा फक्त तुमच्या private chat मध्ये उपलब्ध आहे.",show_alert=True); return
+        _,challenge_id,raw_position=data.split(":",2)
         try:
-            text, markup = render_battle_review(challenge_id, int(raw_position))
-        except (BattleError, ValueError):
-            await query.answer("उत्तरांचा आढावा उपलब्ध नाही.", show_alert=True)
-            return
+            text,markup=render_battle_review(challenge_id,int(raw_position),user.id)
+        except (BattleError,ValueError):
+            await query.answer("तुमची सबमिशन पूर्ण झाल्यानंतरच स्वतःची उत्तरे पाहता येतील.",show_alert=True); return
         await query.answer()
-        await query.edit_message_text(
-            text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=markup,
-            disable_web_page_preview=True,
-        )
+        await query.edit_message_text(text,parse_mode=ParseMode.HTML,reply_markup=markup,disable_web_page_preview=True)
         return
 
     if data.startswith("bresult:"):
-        challenge_id = data.split(":", 1)[1]
-        battle = battle_state.result(challenge_id)
-        if not battle:
-            await query.answer("निकाल अद्याप उपलब्ध नाही.", show_alert=True)
-            return
+        if not private_only(update) or int(chat.id)!=int(user.id):
+            await query.answer("वैयक्तिक निकाल फक्त private chat मध्ये दिसेल.",show_alert=True); return
+        challenge_id=data.split(":",1)[1]
+        rendered=render_battle_player_result(challenge_id,user.id)
+        if not rendered:
+            await query.answer("तुमचा निकाल अद्याप उपलब्ध नाही.",show_alert=True); return
+        text,markup=rendered
         await query.answer()
-        await query.edit_message_text(
-            render_battle_result(challenge_id),
-            parse_mode=ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📖 उत्तरे आणि स्पष्टीकरण पाहा", callback_data=f"brev:{challenge_id}:0")]
-            ]),
-            disable_web_page_preview=True,
-        )
+        await query.edit_message_text(text,parse_mode=ParseMode.HTML,reply_markup=markup,disable_web_page_preview=True)
         return
 
     await query.answer("ही बॅटल कृती ओळखता आली नाही.", show_alert=True)
@@ -1220,6 +1358,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu(user.id),
     )
+    await handle_battle_start_payload(update, context, user)
 
 async def subjects_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
@@ -1322,7 +1461,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not query or not user:
         return
     data = query.data or ""
-    if data.startswith(("bpanel:", "bsub:", "btime:", "blen:", "bacc:", "bcancel:", "bans:", "brev:", "bresult:")):
+    if data.startswith(("bpanel:", "bsub:", "btime:", "blen:", "bacc:", "bconfirm:", "bcancel:", "bans:", "brev:", "bresult:")):
         try:
             await handle_battle_callback(query, context, user)
         except Exception:
