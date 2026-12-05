@@ -203,6 +203,28 @@ class BattleStateTests(unittest.TestCase):
         self.assertIsNone(player["ephemeral_message_id"])
         self.assertIsNone(player["screen_nonce"])
 
+    def test_restart_preserves_each_players_group_feed_progress_timer_and_nonce(self):
+        challenge = self._accepted(now=13000, seconds=45)
+        self._start(challenge, now=13010)
+        self.state.set_player_message_id(challenge, 101, 7101)
+        self.state.set_player_message_id(challenge, 202, 7202)
+        self.state.record_player_answer(challenge, 101, 0, "A", True, now=13020)
+
+        before1 = self.state.player(challenge, 101)
+        before2 = self.state.player(challenge, 202)
+        reopened = BattleState(self.db_path)
+        after1 = reopened.player(challenge, 101)
+        after2 = reopened.player(challenge, 202)
+
+        self.assertEqual(after1["current_index"], 1)
+        self.assertEqual(after2["current_index"], 0)
+        self.assertEqual(after1["question_deadline_at"], before1["question_deadline_at"])
+        self.assertEqual(after2["question_deadline_at"], before2["question_deadline_at"])
+        self.assertEqual(after1["ephemeral_message_id"], 7101)
+        self.assertEqual(after2["ephemeral_message_id"], 7202)
+        self.assertEqual(after1["screen_nonce"], before1["screen_nonce"])
+        self.assertEqual(after2["screen_nonce"], before2["screen_nonce"])
+
     def test_score_tiebreak_uses_total_answer_time_when_scores_are_equal(self):
         challenge = self._accepted(now=12000)
         self._start(challenge, now=12010)

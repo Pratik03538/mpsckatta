@@ -116,23 +116,17 @@ Battle Arena पूर्णपणे त्याच Telegram group/supergroup 
 
 Telegram anonymous admin ची वैयक्तिक user ID देत नाही. त्यामुळे anonymous admin `/battle` वापरल्यास group मध्ये **आव्हान configure करा** claim button दिसेल. पहिला claim करणारा सदस्य challenger बनेल; त्यानंतर selector फक्त त्यालाच ephemeral screen म्हणून दिसेल.
 
-## ग्रुप आणि चॅनेलची प्राथमिक चाचणी
+## ग्रुप Battle Arena ची प्राथमिक चाचणी
 
-बॉट सुरू करण्यापूर्वी त्याची Telegram वरील सदस्यता आणि परवानग्या तपासण्यासाठी:
+Battle Arena साठी bot ला group/supergroup मध्ये administrator बनवा. Bot API ephemeral messages वापरून प्रत्येक सदस्याला त्याच group मध्ये वेगळी private-to-player screen पाठवली जाते. त्यामुळे channel या feature मध्ये समर्थित नाही.
+
+Group membership आणि bot admin status तपासण्यासाठी:
 
 ~~~powershell
 python telegram_bot\battle_smoke_check.py --group @your_group
-python telegram_bot\battle_smoke_check.py --channel @your_channel
 ~~~
 
-दोन्ही एकाच वेळी तपासण्यासाठी:
+ही आज्ञा फक्त Telegram ची माहिती वाचते. ती group मध्ये कोणताही संदेश पाठवत नाही आणि चालू polling थांबवत नाही. Bot token `telegram_bot/.env` मधून वाचला जातो; तो स्क्रीनवर दाखवला जात नाही.
 
-~~~powershell
-python telegram_bot\battle_smoke_check.py --group @your_group --channel @your_channel
-~~~
+तपासणी यशस्वी झाल्यावर दोन वेगवेगळ्या Telegram accounts ने त्याच group मध्ये Open Challenge तयार करणे, Accept करणे, Start confirm करणे, स्वतंत्र प्रश्न सोडवणे आणि स्वतःची answer review पाहणे आवश्यक आहे. हे actual live Telegram smoke test आहे.
 
-दोन्ही चॅटमध्ये सदस्य असलेल्या चाचणी वापरकर्त्याची सदस्यता तपासायची असल्यास `--member-id 123456789` जोडा. हा Telegram user ID आहे; बॉट टोकन किंवा गुप्त माहिती नाही.
-
-ही आज्ञा फक्त Telegram ची माहिती वाचते. ती चॅटमध्ये कोणताही संदेश पाठवत नाही आणि चालू असलेल्या बॉटचे polling थांबवत नाही. बॉटचे टोकन `telegram_bot/.env` मधून वाचले जाते; ते स्क्रीनवर दाखवले जात नाही.
-
-प्राथमिक तपासणी यशस्वी झाल्यानंतर प्रत्यक्ष दोन वेगवेगळ्या Telegram वापरकर्त्यांनी ग्रुप आणि चॅनेलमध्ये आव्हान तयार करणे, स्वीकारणे, उत्तरे देणे आणि निकाल पाहणे आवश्यक आहे. हे Live Smoke Test वेगळे आहे.
