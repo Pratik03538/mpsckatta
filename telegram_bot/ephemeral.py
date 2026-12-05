@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from telegram import InlineKeyboardMarkup
 
 
 async def send_group_ephemeral(
@@ -15,7 +14,7 @@ async def send_group_ephemeral(
     chat_id: int,
     receiver_user_id: int,
     text: str,
-    reply_markup: InlineKeyboardMarkup | None = None,
+    reply_markup: Any | None = None,
 ) -> int:
     if int(chat_id) >= 0:
         raise ValueError("Ephemeral battle feeds require a group or supergroup chat ID.")
@@ -41,7 +40,7 @@ async def edit_group_ephemeral(
     receiver_user_id: int,
     ephemeral_message_id: int,
     text: str,
-    reply_markup: InlineKeyboardMarkup | None = None,
+    reply_markup: Any | None = None,
 ) -> None:
     if int(chat_id) >= 0:
         raise ValueError("Ephemeral battle feeds require a group or supergroup chat ID.")
