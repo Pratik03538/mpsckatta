@@ -1,38 +1,43 @@
-# MPSC Katta Telegram Bot
+# एमपीएससी कट्टा — टेलिग्राम बॉट
 
-Telegram quiz bot for the normalized mpsc_student_ready_22965.db database.
+एमपीएससीच्या तयारीसाठी मराठी प्रश्नसंचावर चालणारा सराव चाचणी बॉट.
 
-## Test experience
-- Select one of the eight subjects or take a mixed-subject test.
-- Choose 5, 10, 20 or 30 questions.
-- The entire test receives one minute per question: 5 questions = 5 minutes, 10 = 10 minutes, 20 = 20 minutes and 30 = 30 minutes. There is no separate per-question timer.
-- A single clean test card shows the subject, current question, answered progress bar, remaining time and four answer choices.
-- Answers are saved immediately and the next question opens automatically; the final answer submits the test.
-- No correct/incorrect feedback or explanation is shown between questions; all answer checking is deferred until the test is submitted.
-- A duplicate, stale/out-of-order tap or an answer after the server deadline is rejected.
-- The result screen shows the total question count and final score. **View Answers** opens a paginated review showing your answer, whether it was correct, the correct option and any available explanation.
-- Submit early with a confirmation step, or let the server deadline auto-submit the test. Unanswered items are shown as unanswered in the review.
-- The last answer submits the test automatically.
-- The result shows correct, incorrect, unanswered, accuracy, overall score and time used.
-- An active test resumes after a bot restart with its saved question, answers and original deadline.
-- The question-bank database is read-only; student state is stored separately in SQLite.
-- Private-chat-only operation; personal scores are not exposed in groups.
-- Exact duplicate question stems are not repeated within one test.
+## चाचणी कशी चालते
 
-## Telegram token
-1. Open Telegram and message @BotFather.
-2. Use /newbot, follow the instructions and copy the token.
-3. Copy telegram_bot/.env.example to telegram_bot/.env.
-4. Set MPSC_TELEGRAM_BOT_TOKEN in telegram_bot/.env.
-5. Never commit .env or send the token in chat. If a token is exposed, revoke it with BotFather and replace it locally.
+- आठ विषयांपैकी एक विषय निवडा किंवा सर्व विषयांमधून मिसळलेली चाचणी द्या.
+- चाचणीसाठी ५, १०, २० किंवा ३० प्रश्न निवडता येतात.
+- प्रत्येक प्रश्नासाठी एक मिनिट याप्रमाणे संपूर्ण चाचणीसाठी वेळ मिळतो. उदाहरणार्थ, ५ प्रश्नांसाठी ५ मिनिटे आणि ३० प्रश्नांसाठी ३० मिनिटे मिळतात. प्रत्येक प्रश्नासाठी वेगळा वेळ नसतो.
+- प्रश्न, विषय, सोडवलेल्या प्रश्नांची संख्या, प्रगती आणि उरलेला वेळ एकाच स्क्रीनवर दिसतो.
+- पर्याय निवडताच उत्तर जतन होते आणि पुढचा प्रश्न आपोआप उघडतो.
+- चाचणी सुरू असताना उत्तर बरोबर की चूक हे दाखवले जात नाही. चाचणी पूर्ण झाल्यावरच निकाल दिसतो.
+- एकाच प्रश्नावर वारंवार किंवा जुन्या स्क्रीनवरील पर्याय दाबल्यास तो पुन्हा मोजला जात नाही.
+- निकालात एकूण प्रश्न, मिळालेले गुण, बरोबर उत्तरे, चुकीची उत्तरे, उत्तर न दिलेले प्रश्न, अचूकता आणि लागलेला वेळ दिसतो.
+- **उत्तरे पाहा** या बटणातून प्रत्येक प्रश्नाचे तुमचे उत्तर, योग्य उत्तर आणि उपलब्ध असल्यास स्पष्टीकरण पाहता येते.
+- वेळ संपण्यापूर्वी चाचणी पूर्ण करता येते. वेळ संपल्यास चाचणी आपोआप पूर्ण होते. उत्तर न दिलेले प्रश्न तसेच रिकामे राहतात.
+- बॉट बंद करून पुन्हा सुरू केला तरी सुरू असलेली चाचणी, आधीची उत्तरे आणि मूळ वेळमर्यादा जतन राहते.
+- प्रश्नांचा मूळ डेटाबेस फक्त वाचण्यासाठी वापरला जातो. विद्यार्थ्यांची उत्तरे आणि प्रगती वेगळ्या SQLite डेटाबेसमध्ये जतन होतात.
+- वैयक्तिक गुण आणि प्रगती सुरक्षित ठेवण्यासाठी बॉट फक्त वैयक्तिक संदेशात वापरता येतो.
+- एकाच चाचणीत अगदी सारखे प्रश्न पुन्हा येऊ नयेत याची काळजी घेतली जाते.
 
-## Database
-The bot expects database/normalized/mpsc_student_ready_22965.db.
-Set MPSC_DB_PATH in telegram_bot/.env if the file is elsewhere.
-At startup, it checks SQLite integrity, foreign keys, required tables/views, and the exact count of 22,965 student-ready questions.
+## टेलिग्राम बॉट टोकन
 
-## Install, test and run (PyCharm / Windows PowerShell)
-From the repository root:
+१. Telegram वर @BotFather उघडा.
+२. `/newbot` वापरून बॉट तयार करा आणि दिलेल्या सूचनांचे पालन करा.
+३. `telegram_bot/.env.example` ची प्रत `telegram_bot/.env` या नावाने तयार करा.
+४. `telegram_bot/.env` मध्ये `MPSC_TELEGRAM_BOT_TOKEN` समोर BotFather कडून मिळालेला टोकन भरा.
+५. `.env` फाइल GitHub वर कधीही पाठवू नका आणि टोकन चॅटमध्ये शेअर करू नका. टोकन उघड झाल्यास BotFather कडून तो रद्द करून नवीन टोकन वापरा.
+
+## प्रश्नसंच
+
+बॉटला `database/normalized/mpsc_student_ready_22965.db` हा डेटाबेस अपेक्षित आहे.
+
+डेटाबेस दुसऱ्या ठिकाणी असल्यास `telegram_bot/.env` मध्ये `MPSC_DB_PATH` बदला.
+
+बॉट सुरू होताना SQLite ची अखंडता, परस्पर संदर्भ, आवश्यक तक्ते आणि दृश्ये तसेच २२,९६५ प्रश्नांची अपेक्षित संख्या तपासली जाते.
+
+## बॉट बसवणे, तपासणे आणि सुरू करणे
+
+प्रकल्पाच्या मुख्य फोल्डरमधून PowerShell किंवा टर्मिनलमध्ये या आज्ञा चालवा:
 
 ~~~powershell
 python -m pip install -r telegram_bot\requirements.txt
@@ -40,27 +45,33 @@ python -m unittest discover -s tests -p "test_telegram_bot_state.py" -v
 python telegram_bot\bot.py
 ~~~
 
-Or run telegram_bot/run_bot.ps1 after installing requirements.
+आवश्यक पॅकेजेस बसवल्यानंतर `telegram_bot/run_bot.ps1` ही फाइलही चालवू शकता.
 
-## Commands
-- /start — Main menu and resume control for an active test
-- /subjects — Browse subjects
-- /quiz — Start a timed test
-- /score — Personal accuracy and totals
-- /cancel — Cancel the active test
-- /help — Usage and privacy details
+## टेलिग्रामवरील आज्ञा
 
-## Timer and screen updates
-The test deadline is stored as a server-side Unix timestamp in the state database. The phone's clock is never authoritative. The total countdown is shown on the Telegram test card and the same message is edited every second for a live MM:SS display. The server-side deadline remains authoritative, so delayed Telegram edits never extend the test. Question changes do not reset the countdown. The answer handler independently checks the deadline, so late taps are rejected even if the visible card has not refreshed yet.
+- `/start` — मुख्य मेनू उघडा
+- `/subjects` — विषय पाहा
+- `/quiz` — सराव चाचणी सुरू करा
+- `/score` — वैयक्तिक प्रगती पाहा
+- `/cancel` — सुरू असलेली चाचणी रद्द करा
+- `/help` — मदत पाहा
 
-The Telegram card is refreshed once per second throughout the test. This uses one edit per second on the same message; answers and deadline validation continue to use the saved server-side deadline.
+टेलिग्रामच्या आज्ञांची नावे इंग्रजी अक्षरांतच ठेवली आहेत; मात्र बॉटमधील सूचना, बटणे, प्रश्नांची मांडणी, निकाल आणि मदत मराठीत दिसतात.
 
-## State and privacy
-Question content is opened read-only. Personal bot progress is stored separately in telegram_bot/data/bot_state.sqlite3. It stores Telegram user ID, username, first name, selected options, timing and results. It is excluded from Git. Back up this local file to preserve student progress.
+## वेळ आणि स्क्रीनमधील बदल
 
-Existing state databases are migrated in place when the bot starts: new timing and screen-state columns are added without deleting previous users, answers or progress. Do not delete telegram_bot/data/bot_state.sqlite3 when updating the bot.
+चाचणीची शेवटची वेळ सर्व्हरवर जतन केली जाते. मोबाईलमधील घड्याळावर वेळेचा हिशोब अवलंबून नसतो. चाचणीच्या स्क्रीनवर उरलेला वेळ मिनिटे आणि सेकंद अशा स्वरूपात दर सेकंदाला बदलतो.
 
-The bot only accepts private chats.
+हीच टेलिग्राम संदेश-स्क्रीन दर सेकंदाला अद्ययावत केली जाते. त्यामुळे उत्तर देताना वेळ पुन्हा सुरू होत नाही. स्क्रीन उशिरा बदलली तरी सर्व्हरवरील वेळमर्यादा लागू राहते. वेळ संपल्यानंतर दिलेला पर्याय स्वीकारला जात नाही.
 
-## Content limitation
-Structural integrity and correct-option linkage passed the database checks. This does not independently certify factual answer correctness against official MPSC final answer keys.
+## विद्यार्थ्यांची माहिती आणि गोपनीयता
+
+प्रश्नांचा मजकूर मूळ डेटाबेसमधून फक्त वाचला जातो. वैयक्तिक प्रगती `telegram_bot/data/bot_state.sqlite3` या स्वतंत्र फाइलमध्ये जतन होते. त्यात Telegram वापरकर्ता क्रमांक, वापरकर्त्याचे नाव, निवडलेले पर्याय, वेळ आणि निकाल साठवले जातात. ही फाइल Git मध्ये पाठवली जात नाही.
+
+विद्यार्थ्यांची आधीची प्रगती टिकवण्यासाठी ही फाइल जपून ठेवा. बॉटची नवीन आवृत्ती बसवताना `telegram_bot/data/bot_state.sqlite3` फाइल हटवू नका.
+
+बॉट फक्त वैयक्तिक संदेश स्वीकारतो.
+
+## प्रश्नांच्या अचूकतेबद्दल महत्त्वाची सूचना
+
+डेटाबेसची रचना आणि योग्य पर्यायांशी असलेले संदर्भ तपासलेले आहेत. मात्र या तपासणीवरून प्रत्येक प्रश्नाचे उत्तर MPSC च्या अधिकृत अंतिम उत्तरतालिकेशी पडताळले आहे, असे समजू नये. अभ्यासासाठी वापरण्यापूर्वी महत्त्वाची उत्तरे अधिकृत उत्तरतालिकेशी तपासा.
