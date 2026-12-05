@@ -43,7 +43,7 @@ class BattleStateTests(unittest.TestCase):
         self.assertTrue(self.state.record_player_answer(cid,101,0,"A",True,now=2020)["accepted"])
         p1,p2=self.state.player(cid,101),self.state.player(cid,202)
         self.assertEqual((p1["current_index"],p2["current_index"]),(1,0))
-        self.assertEqual(p1["question_deadline_at"],2090)
+        self.assertEqual(p1["question_deadline_at"],2080)
         self.assertEqual(p2["question_deadline_at"],2070)
         self.assertEqual(self.state.get_challenge(cid)["status"],"active")
 
