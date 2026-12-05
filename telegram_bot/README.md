@@ -2,47 +2,68 @@
 
 Telegram quiz bot for the normalized mpsc_student_ready_22965.db database.
 
-## Features
-- Subject selection for all eight subjects, or a mixed quiz from all subjects.
-- 5, 10, 20 or 30-question quizzes.
-- Full question text and A/B/C/D options in the message; four answer buttons.
-- Immediate answer feedback with the saved correct option and optional explanation.
-- Per-user progress, accuracy and completed-quiz count.
-- Active quiz sessions persist locally across bot restarts.
-- Question-bank connection is read-only; source/final question data is never modified.
+## Test experience
+- Select one of the eight subjects or take a mixed-subject test.
+- Choose 5, 10, 20 or 30 questions.
+- Choose 30, 45 or 60 seconds per question; the total test duration is calculated before the test begins.
+- A single clean test card shows the subject, current question, answered progress bar, remaining time and four answer choices.
+- Answers are saved immediately. A duplicate tap, an out-of-order tap or an answer after the server deadline is rejected.
+- Submit early with a confirmation step, or let the server deadline auto-submit the test.
+- The last answer submits the test automatically.
+- The result shows correct, incorrect, unanswered, accuracy, overall score and time used.
+- An active test resumes after a bot restart with its saved question, answers and original deadline.
+- The question-bank database is read-only; student state is stored separately in SQLite.
 - Private-chat-only operation; personal scores are not exposed in groups.
-- Exact duplicate question stems are not repeated within one quiz.
+- Exact duplicate question stems are not repeated within one test.
 
 ## Telegram token
 1. Open Telegram and message @BotFather.
 2. Use /newbot, follow the instructions and copy the token.
 3. Copy telegram_bot/.env.example to telegram_bot/.env.
 4. Set MPSC_TELEGRAM_BOT_TOKEN in telegram_bot/.env.
-5. Never commit .env or send the token in chat.
+5. Never commit .env or send the token in chat. If a token is exposed, revoke it with BotFather and replace it locally.
 
 ## Database
 The bot expects database/normalized/mpsc_student_ready_22965.db.
 Set MPSC_DB_PATH in telegram_bot/.env if the file is elsewhere.
 At startup, it checks SQLite integrity, foreign keys, required tables/views, and the exact count of 22,965 student-ready questions.
 
-## Install and run (PyCharm / Windows PowerShell)
+## Install, test and run (PyCharm / Windows PowerShell)
 From the repository root:
+
 ~~~powershell
 python -m pip install -r telegram_bot\requirements.txt
+python -m unittest tests.test_telegram_bot_state -v
 python telegram_bot\bot.py
 ~~~
-Or run telegram_bot/run_bot.ps1.
+
+Or run telegram_bot/run_bot.ps1 after installing requirements.
 
 ## Commands
-- /start — welcome and menu
-- /subjects — browse subject counts
-- /quiz — start a quiz
-- /score — personal accuracy and totals
-- /cancel — cancel the active quiz
-- /help — usage and privacy details
+- /start — Main menu and resume control for an active test
+- /subjects — Browse subjects
+- /quiz — Start a timed test
+- /score — Personal accuracy and totals
+- /cancel — Cancel the active test
+- /help — Usage and privacy details
+
+## Timer and screen updates
+The test deadline is stored as a server-side Unix timestamp in the state database. The phone's clock is never authoritative. The Telegram test card refreshes every MPSC_TIMER_REFRESH_SECONDS (default 5 seconds), and refreshes each second during the final 10 seconds. The answer handler independently checks the deadline, so late taps are rejected even if the visible card has not refreshed yet.
+
+Optional setting in telegram_bot/.env:
+
+~~~env
+MPSC_TIMER_REFRESH_SECONDS=5
+~~~
+
+The value is clamped between 5 and 30 seconds. The final 10 seconds are refreshed once per second.
 
 ## State and privacy
-Question content is opened read-only. Personal bot progress is stored separately in telegram_bot/data/bot_state.sqlite3. That local state stores Telegram user ID, username, first name, selected answers and score. It is excluded from Git. Back up or delete that file locally to manage bot state. The bot only accepts private chats.
+Question content is opened read-only. Personal bot progress is stored separately in telegram_bot/data/bot_state.sqlite3. It stores Telegram user ID, username, first name, selected options, timing and results. It is excluded from Git. Back up this local file to preserve student progress.
+
+Existing state databases are migrated in place when the bot starts: new timing and screen-state columns are added without deleting previous users, answers or progress. Do not delete telegram_bot/data/bot_state.sqlite3 when updating the bot.
+
+The bot only accepts private chats.
 
 ## Content limitation
 Structural integrity and correct-option linkage passed the database checks. This does not independently certify factual answer correctness against official MPSC final answer keys.
