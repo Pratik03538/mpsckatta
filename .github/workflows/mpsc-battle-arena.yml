@@ -3,18 +3,10 @@ name: MPSC Battle Arena Tests
 on:
   push:
     branches:
-      - feature/mpsc-battle-arena
-    paths:
-      - "telegram_bot/**"
-      - "tests/test_battle_system.py"
-      - ".github/workflows/mpsc-battle-arena.yml"
+      - "**"
   pull_request:
     branches:
-      - feature/mpsc-battle-arena
-    paths:
-      - "telegram_bot/**"
-      - "tests/test_battle_system.py"
-      - ".github/workflows/mpsc-battle-arena.yml"
+      - "**"
 
 jobs:
   battle-tests:
