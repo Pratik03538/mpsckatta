@@ -1,0 +1,36 @@
+{
+  "database_file": "mpsc_question_bank_final.db",
+  "size_bytes": 31821824,
+  "sha256": "b53197032fc1c2d4d32ea706124656caec0da388094dcda6fdeac5382c95df66",
+  "source_rows": 25181,
+  "counts": {
+    "subjects": 8,
+    "questions": 25181,
+    "options": 100724,
+    "answers": 25181,
+    "assigned_questions": 23070,
+    "subject_review_questions": 2111,
+    "student_ready_questions": 22965,
+    "structural_review_questions": 116,
+    "duplicate_option_questions": 116,
+    "correct_answer_mismatches": 0,
+    "duplicate_question_ids": 0
+  },
+  "integrity_check": "ok",
+  "foreign_key_error_count": 0,
+  "checks": {
+    "integrity_check_ok": true,
+    "foreign_key_errors_zero": true,
+    "one_option_set_per_question": true,
+    "one_answer_per_question": true,
+    "no_duplicate_question_ids": true,
+    "correct_option_references_valid": true,
+    "source_row_count_preserved": true,
+    "student_ready_count_matches_expected": true
+  },
+  "limitations": [
+    "The database binary is not included in this GitHub commit; see DATABASE_BINARY_UPLOAD_PENDING.md.",
+    "Answer-to-option references are structurally validated; factual answer correctness is not certified against official MPSC final answer keys.",
+    "Questions without high-confidence subject assignment remain subject_id NULL and are exposed via review_questions."
+  ]
+}
