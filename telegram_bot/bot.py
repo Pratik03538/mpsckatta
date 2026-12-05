@@ -989,7 +989,7 @@ async def handle_battle_start_payload(update: Update, context: ContextTypes.DEFA
     battle_state.set_player_ready(challenge_id, user.id, True)
     challenge = battle_state.get_challenge(challenge_id)
     if challenge["status"] == "pending":
-        await update.effective_message.reply_text("✅ तुमचे private bot chat तयार आहे. Open Challenge स्वीकारणाऱ्या प्रतिस्पर्ध्याची वाट पाहत आहोत.")
+        await update.effective_message.reply_text("✅ तुमचे Open Challenge ग्रुपमध्ये पाठवले आहे. आता प्रतिस्पर्ध्याची वाट पाहा.")
     elif challenge["status"] == "accepted" and int(challenge["creator_id"]) == int(user.id):
         await update.effective_message.reply_text("प्रतिस्पर्धीने आव्हान स्वीकारले आहे. सामना सुरू करण्यासाठी confirm करा.",
             reply_markup=battle_confirm_keyboard(challenge_id))
@@ -1247,11 +1247,10 @@ async def handle_battle_callback(query, context: ContextTypes.DEFAULT_TYPE, user
         cancel_battle_expiry(context.application,challenge_id)
         accepted=battle_state.get_challenge(challenge_id)
         schedule_battle_expiry(context.application,challenge_id,float(accepted["accepted_at"])+CHALLENGE_TTL_SECONDS)
-        url=await battle_bot_deep_link(context.bot,challenge_id)
         opponent_ready=await notify_player_battle_ready(context.application,challenge_id,user.id,
             "✅ <b>तुम्ही Open Challenge स्वीकारले आहे.</b>\n\nआता challenger सामना सुरू करण्यासाठी confirm करेल. तोपर्यंत private chat मध्ये प्रतीक्षा करा.")
-        if not opponent_ready and url:
-            await query.answer("स्वीकारले! Private test मिळण्यासाठी बॉट उघडा.",url=url)
+        if not opponent_ready:
+            await query.answer("स्वीकारले! Group मधील Open Challenge कार्डवरचा bot link उघडून /start करा.")
         else:
             await query.answer("स्वीकारले! Challenger च्या start confirmation ची वाट पाहा.")
         await publish_battle_screen(context.application,challenge_id)
@@ -1430,8 +1429,10 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "तुम्ही दिलेले प्रत्येक उत्तर लगेच जतन होते. हवे तेव्हा चाचणी पूर्ण करू शकता. वेळ संपल्यावर चाचणी आपोआप पूर्ण होते.\n\n"
         "तुमचा Telegram खाते क्रमांक, नाव, निवडलेली उत्तरे आणि चाचणीचे निकाल या बॉटच्या स्थानिक डेटाबेसमध्ये जतन होतात. प्रश्नांचा मूळ डेटाबेस बदलला जात नाही.\n\n"
         "ग्रुपमध्ये /battle वापरून खुले आव्हान तयार करा. आव्हानकर्ता विषय, प्रत्येक प्रश्नासाठी ३० / ४५ / ६० सेकंद आणि ५ / १० / १५ प्रश्न निवडतो. दुसरा सदस्य फक्त खुले आव्हान स्वीकारतो. चॅनेलमध्ये प्रशासकाने बॉटला पोस्ट परवानगी देऊन वैयक्तिक संदेशातून /battlepanel @channelusername वापरावे.\n"
-        "दोन्ही खेळाडूंना समान प्रश्न आणि आव्हानकर्त्याने निवडलेली समान वेळमर्यादा लागू होते. दोघांनी उत्तर दिल्यावरच पुढचा प्रश्न उघडतो.\n"
-        "निकालात आधी बरोबर उत्तरांची संख्या मोजली जाते. गुण समान असल्यास प्रत्येक प्रश्नासाठी लागलेल्या वेळेची बेरीज पाहिली जाते.\n\n"
+        "स्वीकारल्यानंतर दोन्ही खेळाडूंनी बॉटच्या private chat मध्ये /start करणे आवश्यक आहे. Challenger ने सामना सुरू करा confirm केल्यावर दोघांची स्वतंत्र private प्रश्नपत्रिका सुरू होते.\n"
+        "दोघांना समान प्रश्नांचा संच आणि क्रम मिळतो; मात्र प्रत्येकाचा current question, timer आणि progress स्वतंत्र असतो. एकाने उत्तर दिले किंवा वेळ संपली तरी दुसऱ्याची चाचणी थांबत नाही.\n"
+        "प्रत्येक खेळाडू स्वतःची सबमिशन पूर्ण केल्यानंतर स्वतःची उत्तरे आणि स्पष्टीकरण फक्त private chat मध्ये पाहू शकतो. ग्रुपमध्ये प्रश्न किंवा answer review दिसत नाही.\n"
+        "अंतिम निकाल दोघे पूर्ण झाल्यावरच ठरतो. गुण समान असल्यास कमी एकूण उत्तरवेळ जिंकतो.\n\n"
         "टीप: डेटाबेसची रचना आणि उत्तरांचे पर्याय तपासलेले असले तरी प्रत्येक उत्तराची MPSC च्या अधिकृत अंतिम उत्तरतालिकेशी स्वतंत्र पडताळणी झालेली असेलच असे नाही.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu(update.effective_user.id),
