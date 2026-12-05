@@ -186,6 +186,11 @@ def render_quiz_screen(session_id: str, user_id: int) -> tuple[str, InlineKeyboa
     session = state.session(session_id, user_id)
     if not session or session["status"] != "active":
         return None
+    if session.get("screen_mode") == "confirm":
+        return (
+            render_submit_confirmation(session_id, user_id),
+            submit_confirmation_keyboard(session_id),
+        )
     position = int(session["current_index"])
     sq = state.session_question(session_id, position)
     if not sq:
@@ -268,6 +273,9 @@ def cancel_timer(application: Application, session_id: str) -> None:
     if task and not task.done():
         task.cancel()
 
+def forget_timer(application: Application, session_id: str) -> None:
+    application.bot_data.setdefault("quiz_timer_tasks", {}).pop(session_id, None)
+
 
 async def publish_session_screen(application: Application, session_id: str, user_id: int) -> None:
     """Edit the stored quiz message, or recreate it if Telegram no longer has it."""
@@ -279,17 +287,17 @@ async def publish_session_screen(application: Application, session_id: str, user
         summary = state.session_summary(session_id, user_id)
         text = render_result(summary) if summary else "Test submitted."
         markup = main_menu(user_id)
-        cancel_timer(application, session_id)
+        forget_timer(application, session_id)
     elif session["status"] == "cancelled":
         text = "This test was cancelled."
         markup = main_menu(user_id)
-        cancel_timer(application, session_id)
+        forget_timer(application, session_id)
     else:
         if session["deadline_at"] is not None and time.time() >= float(session["deadline_at"]):
             summary = state.submit_session(session_id, user_id, "time_expired")
             text = render_result(summary) if summary else "Time is over. Test submitted."
             markup = main_menu(user_id)
-            cancel_timer(application, session_id)
+            forget_timer(application, session_id)
         else:
             rendered = render_quiz_screen(session_id, user_id)
             if not rendered:
@@ -735,6 +743,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 state.submit_session(session_id, user.id, "time_expired")
                 await show_result_in_callback(query, context.application, session_id, user.id)
                 return
+            state.set_screen_mode(session_id, user.id, "confirm")
             await query.edit_message_text(
                 render_submit_confirmation(session_id, user.id),
                 parse_mode=ParseMode.HTML,
@@ -744,6 +753,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
         if data.startswith("submitkeep:"):
             session_id = data.split(":", 1)[1]
+            state.set_screen_mode(session_id, user.id, "quiz")
             rendered = render_quiz_screen(session_id, user.id)
             if not rendered:
                 summary = state.session_summary(session_id, user.id)
