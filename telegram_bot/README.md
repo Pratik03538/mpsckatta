@@ -33,7 +33,7 @@ From the repository root:
 
 ~~~powershell
 python -m pip install -r telegram_bot\requirements.txt
-python -m unittest tests.test_telegram_bot_state -v
+python -m unittest discover -s tests -p "test_telegram_bot_state.py" -v
 python telegram_bot\bot.py
 ~~~
 
