@@ -823,7 +823,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             )
             return
 
-        if data.startswith("next:")
+        if data.startswith("next:"):
             session_id = data.split(":", 1)[1]
             session = state.session(session_id, user.id)
             if not session or session["status"] != "active":
