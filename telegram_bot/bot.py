@@ -772,11 +772,12 @@ def render_public_battle_status(challenge: dict[str, Any]) -> tuple[str, InlineK
     return "बॅटलची स्थिती उपलब्ध नाही.", None
 
 
-async def ensure_battle_group_admin(bot, chat_id: int) -> bool:
+async def ensure_battle_group_member(bot, chat_id: int) -> bool:
+    """The bot only needs to belong to the group and be allowed to send messages."""
     try:
         me = await bot.get_me()
         member = await bot.get_chat_member(chat_id, me.id)
-        return str(member.status) in {"administrator", "creator"}
+        return str(member.status) in {"member", "administrator", "creator"}
     except TelegramError:
         return False
 
@@ -1079,10 +1080,9 @@ async def battle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
         await message.reply_text("बॅटल एरिना फक्त Telegram group/supergroup मध्ये चालतो.")
         return
-    if not await ensure_battle_group_admin(context.bot, chat.id):
+    if not await ensure_battle_group_member(context.bot, chat.id):
         await message.reply_text(
-            "⚠️ Battle Arena साठी bot ला या group मध्ये administrator बनवा. "
-            "वेगवेगळे ephemeral player feeds आणि त्यांचे live updates यासाठी ही परवानगी आवश्यक आहे."
+            "⚠️ Battle Arena वापरण्यासाठी bot या group मध्ये असणे आणि messages पाठवण्याची परवानगी असणे आवश्यक आहे."
         )
         return
 

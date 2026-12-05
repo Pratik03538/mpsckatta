@@ -84,7 +84,7 @@ Battle Arena पूर्णपणे त्याच Telegram group/supergroup 
 ### सामना सुरू करण्याचा flow
 
 १. Group मध्ये सदस्य `/battle` वापरतो.
-२. Bot ला त्या group मध्ये administrator असणे आवश्यक आहे. तोच member विषय, प्रत्येक प्रश्नासाठी ३० / ४५ / ६० सेकंद आणि ५ / १० / १५ प्रश्न निवडतो. हा selector फक्त त्यालाच group मध्ये ephemeral स्वरूपात दिसतो.
+२. Bot group मध्ये member असणे आणि messages पाठवण्याची परवानगी असणे पुरेसे आहे. Challenger विषय, प्रत्येक प्रश्नासाठी ३० / ४५ / ६० सेकंद आणि ५ / १० / १५ प्रश्न निवडतो. हा selector फक्त त्यालाच group मध्ये ephemeral स्वरूपात दिसतो.
 ३. त्याच्या screen वर “Challenge sent” दिसते. इतर सदस्यांना group मध्ये Open Challenge card आणि Accept button दिसतो.
 ४. दुसरा सदस्य फक्त **Open Challenge स्वीकारा** दाबतो. त्याला settings बदलता येत नाहीत.
 ५. स्वीकारल्यानंतर challenger ला त्याच group मध्ये फक्त त्यालाच दिसणारे **सामना सुरू करा** confirmation मिळते. Opponent ला त्याच group मध्ये waiting screen दिसते.
@@ -108,8 +108,8 @@ Battle Arena पूर्णपणे त्याच Telegram group/supergroup 
 
 ### Group setup
 
-१. Bot ला group मध्ये administrator करा.
-२. Bot ला group मधून काढू नका; live timer आणि ephemeral messages साठी त्याची admin membership आवश्यक आहे.
+१. Bot ला group मध्ये add करा आणि सामान्य messages पाठवण्याची permission द्या.
+२. Bot ला group मधून काढू नका; live timer आणि ephemeral messages साठी तो group चा member असणे आवश्यक आहे.
 ३. `/battle` वापरून challenge सुरू करा. Channel battle सध्या उपलब्ध नाही; हा flow group/supergroup साठी आहे.
 
 ### अनामिक प्रशासक
@@ -118,9 +118,9 @@ Telegram anonymous admin ची वैयक्तिक user ID देत न�
 
 ## ग्रुप Battle Arena ची प्राथमिक चाचणी
 
-Battle Arena साठी bot ला group/supergroup मध्ये administrator बनवा. Bot API ephemeral messages वापरून प्रत्येक सदस्याला त्याच group मध्ये वेगळी private-to-player screen पाठवली जाते. त्यामुळे channel या feature मध्ये समर्थित नाही.
+Battle Arena साठी bot ला group/supergroup मध्ये member बनवा आणि message send permission द्या. Bot API ephemeral messages वापरून प्रत्येक सदस्याला त्याच group मध्ये वेगळी private-to-player screen पाठवली जाते. त्यामुळे channel या feature मध्ये समर्थित नाही.
 
-Group membership आणि bot admin status तपासण्यासाठी:
+Group membership आणि bot ची send permission तपासण्यासाठी:
 
 ~~~powershell
 python telegram_bot\battle_smoke_check.py --group @your_group
