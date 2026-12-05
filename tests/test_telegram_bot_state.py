@@ -103,6 +103,44 @@ class BotStateTests(unittest.TestCase):
         self.assertIsNone(third["selected_option_key"])
         self.assertIsNone(third["is_correct"])
 
+
+    def test_record_answer_and_advance_atomically_moves_to_next_question(self):
+        sid = self.state.create_session(
+            123, 456, "history", ["q1", "q2", "q3"], duration_seconds=180
+        )
+        first = self.state.record_answer_and_advance(sid, 123, 0, "A", True)
+        self.assertEqual(first, {"accepted": True, "status": "active", "current_index": 1})
+        self.assertEqual(self.state.session(sid, 123)["current_index"], 1)
+        self.assertEqual(self.state.session_question(sid, 0)["selected_option_key"], "A")
+
+        second = self.state.record_answer_and_advance(sid, 123, 1, "B", False)
+        self.assertEqual(second, {"accepted": True, "status": "active", "current_index": 2})
+        self.assertEqual(self.state.session(sid, 123)["current_index"], 2)
+
+        final = self.state.record_answer_and_advance(sid, 123, 2, "C", True)
+        self.assertEqual(final["status"], "completed")
+        self.assertTrue(final["accepted"])
+        summary = self.state.session_summary(sid, 123)
+        self.assertEqual(
+            (summary["total"], summary["correct"], summary["incorrect"], summary["unanswered"]),
+            (3, 2, 1, 0),
+        )
+
+    def test_record_answer_and_advance_rejects_stale_and_duplicate_taps(self):
+        sid = self.state.create_session(
+            123, 456, "history", ["q1", "q2"], duration_seconds=120
+        )
+        stale = self.state.record_answer_and_advance(sid, 123, 1, "A", True)
+        self.assertFalse(stale["accepted"])
+        self.assertEqual(stale["reason"], "stale_question")
+
+        first = self.state.record_answer_and_advance(sid, 123, 0, "B", True)
+        self.assertTrue(first["accepted"])
+        duplicate = self.state.record_answer_and_advance(sid, 123, 0, "C", False)
+        self.assertFalse(duplicate["accepted"])
+        self.assertEqual(duplicate["reason"], "stale_question")
+        self.assertEqual(self.state.session_metrics(sid)["attempted"], 1)
+
     def test_manual_submission_preserves_unanswered_and_is_idempotent(self):
         sid = self.state.create_session(123, 456, "history", ["q1", "q2", "q3"], duration_seconds=300)
         self.assertTrue(self.state.record_answer(sid, 123, 0, "A", False))
