@@ -16,7 +16,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 
 from storage import BankError, BotState, QuestionBank, quiz_duration_seconds
-from battle import BattleError, BattleState, QUESTION_SECONDS
+from battle import BattleError, BattleState, CHALLENGE_TTL_SECONDS, QUESTION_SECONDS
 
 BOT_DIR = Path(__file__).resolve().parent
 ROOT = BOT_DIR.parent
@@ -580,7 +580,7 @@ def render_battle_invite(challenge: dict[str, Any]) -> str:
         f"👤 आव्हान देणारा: <b>{creator}</b>\n"
         f"📚 विषय: <b>{esc(subject)}</b>\n"
         f"🧩 प्रश्न: <b>{count}</b>\n"
-        "⏱ प्रत्येक प्रश्नासाठी जास्तीत जास्त ६० सेकंद\n\n"
+        f"⏱ प्रत्येक प्रश्नासाठी जास्तीत जास्त {marathi_number(QUESTION_SECONDS)} सेकंद\n\n"
         "दुसऱ्या सदस्याने आव्हान स्वीकारताच दोन्ही खेळाडूंसाठी एकच प्रश्न सुरू होईल.\n"
         "पहिला स्वीकारणारा प्रतिस्पर्धी बनेल. आव्हान १० मिनिटांत स्वीकारले नाही तर ते संपेल."
     )
@@ -796,6 +796,36 @@ def cancel_battle_timer(application: Application, challenge_id: str) -> None:
         task.cancel()
 
 
+async def battle_expiry_loop(application: Application, challenge_id: str, expires_at: float) -> None:
+    try:
+        await asyncio.sleep(max(0.0, expires_at - time.time()))
+        assert battle_state
+        if battle_state.expire_pending_challenge(challenge_id):
+            await publish_battle_screen(application, challenge_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("आव्हानाची मुदत संपवताना अडचण आली: %s", challenge_id)
+
+
+def schedule_battle_expiry(application: Application, challenge_id: str, expires_at: float) -> None:
+    tasks = application.bot_data.setdefault("battle_expiry_tasks", {})
+    current = tasks.get(challenge_id)
+    if current and not current.done():
+        return
+    tasks[challenge_id] = application.create_task(
+        battle_expiry_loop(application, challenge_id, expires_at),
+        name=f"mpsc-battle-expiry-{challenge_id}",
+    )
+
+
+def cancel_battle_expiry(application: Application, challenge_id: str) -> None:
+    tasks = application.bot_data.setdefault("battle_expiry_tasks", {})
+    task = tasks.pop(challenge_id, None)
+    if task and not task.done():
+        task.cancel()
+
+
 async def channel_member_verified(bot, chat_id: int, user_id: int) -> bool:
     try:
         member = await bot.get_chat_member(chat_id, user_id)
@@ -958,13 +988,18 @@ async def handle_battle_callback(query, context: ContextTypes.DEFAULT_TYPE, user
             return
         text = render_battle_invite(challenge)
         await query.answer("आव्हान तयार झाले!")
+        battle_state.set_message_id(challenge_id, message.message_id)
         await query.edit_message_text(
             text,
             parse_mode=ParseMode.HTML,
             reply_markup=battle_invite_keyboard(challenge_id),
             disable_web_page_preview=True,
         )
-        battle_state.set_message_id(challenge_id, message.message_id)
+        schedule_battle_expiry(
+            context.application,
+            challenge_id,
+            float(challenge["created_at"]) + CHALLENGE_TTL_SECONDS,
+        )
         return
 
     if data.startswith("bcancel:"):
@@ -976,6 +1011,7 @@ async def handle_battle_callback(query, context: ContextTypes.DEFAULT_TYPE, user
         if not battle_state.cancel_challenge(challenge_id, user.id):
             await query.answer("हे आव्हान आधीच स्वीकारले गेले आहे किंवा संपले आहे.", show_alert=True)
             return
+        cancel_battle_expiry(context.application, challenge_id)
         await query.answer("आव्हान रद्द केले.")
         await publish_battle_screen(context.application, challenge_id)
         return
@@ -1009,6 +1045,7 @@ async def handle_battle_callback(query, context: ContextTypes.DEFAULT_TYPE, user
             if outcome["reason"] == "expired":
                 await publish_battle_screen(context.application, challenge_id)
             return
+        cancel_battle_expiry(context.application, challenge_id)
         await query.answer("लढत सुरू झाली!")
         await publish_battle_screen(context.application, challenge_id)
         schedule_battle_timer(context.application, challenge_id)
@@ -1219,7 +1256,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     data = query.data or ""
     if data.startswith(("bpanel:", "bsub:", "blen:", "bacc:", "bcancel:", "bans:", "brev:", "bresult:")):
-        await handle_battle_callback(query, context, user)
+        try:
+            await handle_battle_callback(query, context, user)
+        except Exception:
+            logger.exception("बॅटल बटण हाताळताना अडचण आली")
+            try:
+                await query.answer("काही अडचण आली. कृपया पुन्हा प्रयत्न करा.", show_alert=True)
+            except TelegramError:
+                pass
         return
     if not private_only(update):
         await query.answer("कृपया हा बॉट वैयक्तिक संदेशात वापरा.", show_alert=True)
@@ -1624,6 +1668,13 @@ async def post_init(application: Application) -> None:
     for battle in battle_state.active_challenges():
         if battle and battle["status"] == "active":
             schedule_battle_timer(application, str(battle["challenge_id"]))
+
+    for pending in battle_state.pending_challenges():
+        schedule_battle_expiry(
+            application,
+            str(pending["challenge_id"]),
+            float(pending["expires_at"]),
+        )
 
 
 def main() -> None:
