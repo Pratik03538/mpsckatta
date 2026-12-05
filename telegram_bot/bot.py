@@ -603,7 +603,7 @@ def render_battle_invite(challenge: dict[str, Any]) -> str:
         f"📚 विषय: <b>{esc(subject)}</b>\n"
         f"🧩 प्रश्न: <b>{count}</b>\n"
         f"⏱ प्रत्येक प्रश्नासाठी वेळ: <b>{marathi_number(challenge.get('question_seconds', QUESTION_SECONDS))} सेकंद</b>\n\n"
-        "दुसऱ्या सदस्याने आव्हान स्वीकारताच दोन्ही खेळाडूंसाठी एकच प्रश्न सुरू होईल.\n"
+        "दुसऱ्या सदस्याने आव्हान स्वीकारल्यानंतर challenger confirm करेल. दोन्ही खेळाडूंचे प्रश्न आणि timer स्वतंत्र private chat मध्ये सुरू होतील.\n"
         "पहिला स्वीकारणारा प्रतिस्पर्धी बनेल. आव्हान १० मिनिटांत स्वीकारले नाही तर ते संपेल."
     )
 
@@ -995,6 +995,7 @@ async def handle_battle_start_payload(update: Update, context: ContextTypes.DEFA
             reply_markup=battle_confirm_keyboard(challenge_id))
     elif challenge["status"] == "accepted":
         await update.effective_message.reply_text("✅ तुम्ही private battle साठी तयार आहात. Challenger च्या confirm ची वाट पाहा.")
+        await send_challenger_confirm_prompt(context.application, challenge)
     elif challenge["status"] == "active":
         schedule_battle_timer(context.application, challenge_id)
         await publish_battle_player_screen(context.application, challenge_id, user.id)
