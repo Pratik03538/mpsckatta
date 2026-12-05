@@ -401,6 +401,100 @@ class BotState:
                 self._finalize_locked(con, session_id, user_id, "all_answered", now)
             return True
 
+
+    def record_answer_and_advance(
+        self,
+        session_id: str,
+        user_id: int,
+        position: int,
+        selected_key: str,
+        is_correct: bool,
+    ) -> dict[str, Any]:
+        """Atomically save the current answer and move to the next question or finish."""
+        if selected_key not in {"A", "B", "C", "D"}:
+            return {"accepted": False, "status": "invalid"}
+
+        now = time.time()
+        with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            session = con.execute(
+                "SELECT status,deadline_at,question_count,current_index "
+                "FROM quiz_sessions WHERE session_id=? AND user_id=?",
+                (session_id, user_id),
+            ).fetchone()
+            if not session:
+                return {"accepted": False, "status": "missing"}
+            if session["status"] != "active":
+                return {"accepted": False, "status": str(session["status"])}
+            if session["deadline_at"] is not None and now >= float(session["deadline_at"]):
+                self._finalize_locked(con, session_id, user_id, "time_expired", now)
+                return {"accepted": False, "status": "completed", "reason": "time_expired"}
+            if int(session["current_index"]) != int(position):
+                return {
+                    "accepted": False,
+                    "status": "active",
+                    "current_index": int(session["current_index"]),
+                    "reason": "stale_question",
+                }
+
+            item = con.execute(
+                "SELECT selected_option_key FROM quiz_session_questions "
+                "WHERE session_id=? AND position=?",
+                (session_id, position),
+            ).fetchone()
+            if not item or item["selected_option_key"] is not None:
+                return {
+                    "accepted": False,
+                    "status": "active",
+                    "current_index": int(session["current_index"]),
+                    "reason": "already_answered",
+                }
+
+            cur = con.execute(
+                """UPDATE quiz_session_questions
+                   SET selected_option_key=?,is_correct=?,answered_at=CURRENT_TIMESTAMP
+                   WHERE session_id=? AND position=? AND selected_option_key IS NULL""",
+                (selected_key, int(is_correct), session_id, position),
+            )
+            if cur.rowcount != 1:
+                return {
+                    "accepted": False,
+                    "status": "active",
+                    "current_index": int(session["current_index"]),
+                    "reason": "already_answered",
+                }
+
+            con.execute(
+                "UPDATE quiz_sessions SET score=score+? WHERE session_id=?",
+                (int(is_correct), session_id),
+            )
+            con.execute(
+                "UPDATE user_progress SET total_answered=total_answered+1,"
+                "total_correct=total_correct+? WHERE user_id=?",
+                (int(is_correct), user_id),
+            )
+
+            next_index = int(position) + 1
+            if next_index >= int(session["question_count"]):
+                self._finalize_locked(con, session_id, user_id, "all_answered", now)
+                return {
+                    "accepted": True,
+                    "status": "completed",
+                    "current_index": int(position),
+                    "reason": "all_answered",
+                }
+
+            con.execute(
+                "UPDATE quiz_sessions SET current_index=? "
+                "WHERE session_id=? AND user_id=? AND status='active'",
+                (next_index, session_id, user_id),
+            )
+            return {
+                "accepted": True,
+                "status": "active",
+                "current_index": next_index,
+            }
+
     def advance(self, session_id: str, user_id: int) -> dict[str, Any] | None:
         """Move forward only after the current item is answered and before the deadline."""
         now = time.time()
