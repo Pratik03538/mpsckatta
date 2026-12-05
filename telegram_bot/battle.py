@@ -141,15 +141,20 @@ class BattleState:
             if "menu_ephemeral_id" not in draft_columns:
                 con.execute("ALTER TABLE battle_drafts ADD COLUMN menu_ephemeral_id INTEGER")
             player_columns = {str(row["name"]) for row in con.execute("PRAGMA table_info(battle_players)").fetchall()}
+            # Only legacy synchronized-player databases need their shared match position
+            # copied into player rows. Never run this compatibility copy on normal restarts:
+            # each active player now owns an independent current_index and deadline.
+            migrate_legacy_player_progress = "current_index" not in player_columns
             migrations = {"current_index":"INTEGER NOT NULL DEFAULT 0", "question_started_at":"REAL", "question_deadline_at":"REAL", "message_id":"INTEGER", "private_ready":"INTEGER NOT NULL DEFAULT 0", "ephemeral_message_id":"INTEGER", "screen_nonce":"TEXT"}
             for column, definition in migrations.items():
                 if column not in player_columns:
                     con.execute(f"ALTER TABLE battle_players ADD COLUMN {column} {definition}")
-            con.execute("""UPDATE battle_players SET
-                current_index=COALESCE((SELECT current_index FROM battle_challenges c WHERE c.challenge_id=battle_players.challenge_id),0),
-                question_started_at=COALESCE(question_started_at,(SELECT question_started_at FROM battle_challenges c WHERE c.challenge_id=battle_players.challenge_id)),
-                question_deadline_at=COALESCE(question_deadline_at,(SELECT question_deadline_at FROM battle_challenges c WHERE c.challenge_id=battle_players.challenge_id))
-                WHERE status='active'""")
+            if migrate_legacy_player_progress:
+                con.execute("""UPDATE battle_players SET
+                    current_index=COALESCE((SELECT current_index FROM battle_challenges c WHERE c.challenge_id=battle_players.challenge_id),0),
+                    question_started_at=COALESCE(question_started_at,(SELECT question_started_at FROM battle_challenges c WHERE c.challenge_id=battle_players.challenge_id)),
+                    question_deadline_at=COALESCE(question_deadline_at,(SELECT question_deadline_at FROM battle_challenges c WHERE c.challenge_id=battle_players.challenge_id))
+                    WHERE status='active'""")
 
     @staticmethod
     def _id() -> str:
