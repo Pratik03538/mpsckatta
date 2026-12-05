@@ -39,6 +39,23 @@ class BattleStateTests(unittest.TestCase):
         )
         return challenge_id
 
+    def _create_pending_battle(self, now=2_000.0):
+        draft_id = self.state.create_draft(
+            creator_id=101,
+            creator_name="आदित्य",
+            chat_id=-100123,
+            chat_type="supergroup",
+            now=now,
+        )
+        self.assertTrue(self.state.set_draft_subject(draft_id, 101, "history", now=now + 1))
+        return self.state.create_challenge(
+            draft_id,
+            101,
+            [f"pending{i}" for i in range(5)],
+            5,
+            now=now + 2,
+        )
+
     def _answer_both(
         self,
         position,
@@ -72,20 +89,21 @@ class BattleStateTests(unittest.TestCase):
         self.assertEqual(battle["status"], "pending")
 
     def test_only_one_opponent_can_accept_and_creator_cannot_accept(self):
+        pending_id = self._create_pending_battle()
         self.assertEqual(
-            self.state.accept_challenge(self.challenge_id, 101, "आदित्य", now=1_010)["reason"],
+            self.state.accept_challenge(pending_id, 101, "आदित्य", now=2_010)["reason"],
             "self",
         )
         accepted = self.state.accept_challenge(
-            self.challenge_id, 202, "स्नेहा", now=1_011
+            pending_id, 202, "स्नेहा", now=2_011
         )
         self.assertTrue(accepted["accepted"])
         rejected = self.state.accept_challenge(
-            self.challenge_id, 303, "रोहन", now=1_012
+            pending_id, 303, "रोहन", now=2_012
         )
         self.assertFalse(rejected["accepted"])
         self.assertEqual(rejected["reason"], "active")
-        battle = self.state.get_challenge(self.challenge_id)
+        battle = self.state.get_challenge(pending_id)
         self.assertEqual({p["user_id"] for p in battle["players"]}, {101, 202})
 
     def test_both_players_get_same_question_and_advance_only_after_both_answer(self):
@@ -217,9 +235,13 @@ class BattleStateTests(unittest.TestCase):
 
     def test_state_survives_restart_and_reviews_both_answers(self):
         self._answer_both(0, 1_010, 1_015, first_correct=True)
+        self._answer_both(1, 1_016, 1_017)
+        self._answer_both(2, 1_018, 1_019)
+        self._answer_both(3, 1_020, 1_021)
+        self._answer_both(4, 1_022, 1_023)
         reopened = BattleState(self.db_path)
         battle = reopened.get_challenge(self.challenge_id)
-        self.assertEqual(battle["current_index"], 1)
+        self.assertEqual(battle["status"], "completed")
         review = reopened.answer_review(self.challenge_id, 0)
         self.assertEqual(review["question_id"], "q0")
         self.assertEqual(
