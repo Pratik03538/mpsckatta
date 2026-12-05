@@ -225,6 +225,36 @@ class BattleState:
             con.execute("DELETE FROM battle_drafts WHERE draft_id=?", (draft_id,))
         return challenge_id
 
+    def pending_challenges(self) -> list[dict[str, Any]]:
+        with self._connect() as con:
+            rows = con.execute(
+                """SELECT challenge_id,created_at FROM battle_challenges
+                   WHERE status='pending'"""
+            ).fetchall()
+        return [
+            {
+                "challenge_id": str(row["challenge_id"]),
+                "expires_at": float(row["created_at"]) + CHALLENGE_TTL_SECONDS,
+            }
+            for row in rows
+        ]
+
+    def expire_pending_challenge(
+        self,
+        challenge_id: str,
+        now: float | None = None,
+    ) -> bool:
+        timestamp = time.time() if now is None else float(now)
+        with self._connect() as con:
+            cur = con.execute(
+                """UPDATE battle_challenges
+                   SET status='expired',finished_at=?
+                   WHERE challenge_id=? AND status='pending'
+                     AND created_at + ? <= ?""",
+                (timestamp, challenge_id, CHALLENGE_TTL_SECONDS, timestamp),
+            )
+            return cur.rowcount == 1
+
     def set_message_id(self, challenge_id: str, message_id: int) -> bool:
         with self._connect() as con:
             cur = con.execute(
