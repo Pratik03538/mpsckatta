@@ -1119,80 +1119,155 @@ def cancel_battle_expiry(application: Application, challenge_id: str) -> None:
         task.cancel()
 
 
-async def channel_member_verified(bot, chat_id: int, user_id: int) -> bool:
-    try:
-        member = await bot.get_chat_member(chat_id, user_id)
-    except TelegramError:
-        return False
-    status = str(member.status)
-    if status in {"member", "administrator", "creator"}:
-        return True
-    return status == "restricted" and bool(getattr(member, "is_member", False))
-
-
-async def battle_bot_deep_link(bot, challenge_id: str) -> str | None:
+async def ensure_battle_group_admin(bot, chat_id: int) -> bool:
     try:
         me = await bot.get_me()
-        return f"https://t.me/{me.username}?start=battle_{challenge_id}" if me.username else None
-    except TelegramError:
-        return None
-
-
-async def notify_player_battle_ready(application: Application, challenge_id: str, user_id: int, text: str, reply_markup=None) -> bool:
-    assert battle_state
-    try:
-        await application.bot.send_message(chat_id=int(user_id), text=text, parse_mode=ParseMode.HTML,
-            reply_markup=reply_markup, disable_web_page_preview=True)
+        member = await bot.get_chat_member(chat_id, me.id)
+        return str(member.status) in {"administrator", "creator"}
     except TelegramError:
         return False
-    battle_state.set_player_ready(challenge_id, user_id, True)
-    return True
 
 
-async def send_challenger_confirm_prompt(application: Application, challenge: dict[str, Any]) -> bool:
-    challenge_id = str(challenge["challenge_id"])
-    url = await battle_bot_deep_link(application.bot, challenge_id)
-    return await notify_player_battle_ready(application, challenge_id, int(challenge["creator_id"]),
-        "✅ <b>तुमचे Open Challenge स्वीकारले गेले!</b>\n\nप्रतिस्पर्धी तयार आहे. दोघांचे स्वतंत्र private test सुरू करण्यासाठी खाली <b>सामना सुरू करा</b> confirm करा.",
-        battle_confirm_keyboard(challenge_id, url))
+async def edit_draft_ephemeral(
+    application: Application,
+    draft: dict[str, Any],
+    user_id: int,
+    text: str,
+    reply_markup: InlineKeyboardMarkup,
+) -> int:
+    chat_id = int(draft["chat_id"])
+    ephemeral_id = int(draft.get("menu_ephemeral_id") or 0)
+    if ephemeral_id:
+        try:
+            await edit_group_ephemeral(application.bot, chat_id, user_id, ephemeral_id, text, reply_markup)
+            return ephemeral_id
+        except BadRequest:
+            logger.info("Draft ephemeral menu expired; sending a fresh selector")
+    new_id = await send_group_ephemeral(application.bot, chat_id, user_id, text, reply_markup)
+    battle_state.set_draft_ephemeral_id(str(draft["draft_id"]), user_id, new_id)
+    return new_id
 
 
-async def start_private_battle(application: Application, challenge_id: str, creator_id: int) -> tuple[bool, str]:
+async def edit_player_ephemeral(
+    application: Application,
+    challenge_id: str,
+    user_id: int,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None,
+) -> int:
     assert battle_state
-    outcome = battle_state.start_challenge(challenge_id, creator_id)
-    if not outcome.get("started"):
-        return False, str(outcome.get("reason") or "not_ready")
-    await publish_battle_screen(application, challenge_id)
-    for player_id in outcome["players"]:
-        await publish_battle_player_screen(application, challenge_id, int(player_id))
-    schedule_battle_timer(application, challenge_id)
-    return True, "started"
+    battle = battle_state.get_challenge(challenge_id)
+    player = battle_state.player(challenge_id, user_id)
+    if not battle or not player:
+        raise BattleError("या बॅटलमधील खेळाडू सापडला नाही.")
+    chat_id = int(battle["chat_id"])
+    ephemeral_id = int(player.get("ephemeral_message_id") or 0)
+    if ephemeral_id:
+        try:
+            await edit_group_ephemeral(application.bot, chat_id, user_id, ephemeral_id, text, reply_markup)
+            return ephemeral_id
+        except BadRequest:
+            logger.info("Player ephemeral message expired; sending a fresh group-only screen")
+    new_id = await send_group_ephemeral(application.bot, chat_id, user_id, text, reply_markup)
+    battle_state.set_player_message_id(challenge_id, user_id, new_id)
+    return new_id
 
 
-async def handle_battle_start_payload(update: Update, context: ContextTypes.DEFAULT_TYPE, user) -> None:
-    if not context.args or not context.args[0].startswith("battle_") or not battle_state:
+async def create_player_ephemeral_prompt(
+    application: Application,
+    challenge_id: str,
+    user_id: int,
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+    rotate_nonce: bool = False,
+) -> bool:
+    assert battle_state
+    if rotate_nonce:
+        battle_state.rotate_player_screen_nonce(challenge_id, user_id)
+    try:
+        await edit_player_ephemeral(application, challenge_id, user_id, text, reply_markup)
+        return True
+    except TelegramError:
+        logger.exception("ग्रुपमधील ephemeral सूचना पाठवता आली नाही (%s/%s)", challenge_id, user_id)
+        return False
+
+
+async def send_accepted_waiting_prompt(application: Application, challenge: dict[str, Any]) -> None:
+    opponent_id = int(challenge["opponent_id"])
+    await create_player_ephemeral_prompt(
+        application,
+        str(challenge["challenge_id"]),
+        opponent_id,
+        "✅ <b>तुम्ही Open Challenge स्वीकारले आहे.</b>\n\n"
+        "⏳ Challenger च्या Start confirmation ची वाट पाहा.\n"
+        "तुमचे प्रश्न या ग्रुपमध्ये फक्त तुम्हालाच दिसतील.",
+    )
+
+
+async def send_challenger_confirm_prompt(application: Application, challenge: dict[str, Any]) -> None:
+    challenge_id = str(challenge["challenge_id"])
+    creator_id = int(challenge["creator_id"])
+    nonce = battle_state.rotate_player_screen_nonce(challenge_id, creator_id)
+    if not nonce:
         return
-    challenge_id = context.args[0][7:]
-    challenge = battle_state.get_challenge(challenge_id)
-    player = battle_state.player(challenge_id, user.id) if challenge else None
-    if not challenge or not player:
-        await update.effective_message.reply_text("हे बॅटल आव्हान तुमच्यासाठी नाही किंवा त्याची वेळ संपली आहे.")
+    await create_player_ephemeral_prompt(
+        application,
+        challenge_id,
+        creator_id,
+        "✅ <b>तुमचे Open Challenge स्वीकारले गेले!</b>\n\n"
+        f"🤝 प्रतिस्पर्धी: <b>{esc(challenge.get('opponent_name') or 'खेळाडू')}</b>\n"
+        "दोघांची स्वतंत्र प्रश्नपत्रिका सुरू करण्यासाठी खाली confirm करा.",
+        battle_confirm_keyboard(challenge_id, nonce),
+    )
+
+
+async def battle_resume_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+    if not chat or not user or not message or chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
+        if message:
+            await message.reply_text("/bresume हा आदेश बॅटलच्या ग्रुपमध्ये वापरा.")
         return
-    battle_state.set_player_ready(challenge_id, user.id, True)
+    if not battle_state:
+        await message.reply_text("बॅटल सेवा उपलब्ध नाही.")
+        return
+    if not await ensure_battle_group_admin(context.bot, chat.id):
+        await message.reply_text("बॉटला या ग्रुपमध्ये administrator बनवा.")
+        return
+
+    resumed = False
+    for challenge in battle_state.active_challenges():
+        if not challenge or int(challenge["chat_id"]) != int(chat.id):
+            continue
+        player = battle_state.player(str(challenge["challenge_id"]), user.id)
+        if player and player["status"] in {"active", "finished"}:
+            await publish_battle_player_screen(context.application, str(challenge["challenge_id"]), user.id)
+            schedule_battle_player_timer(context.application, str(challenge["challenge_id"]), user.id)
+            resumed = True
+
+    for pending in battle_state.pending_challenges():
+        challenge = battle_state.get_challenge(str(pending["challenge_id"]))
+        if not challenge or int(challenge["chat_id"]) != int(chat.id) or challenge["status"] != "accepted":
+            continue
+        if int(challenge["creator_id"]) == int(user.id):
+            await send_challenger_confirm_prompt(context.application, challenge)
+            resumed = True
+        elif int(challenge["opponent_id"] or 0) == int(user.id):
+            await send_accepted_waiting_prompt(context.application, challenge)
+            resumed = True
+
+    if not resumed:
+        await message.reply_text("या ग्रुपमध्ये तुमची कोणतीही सुरू किंवा प्रतीक्षेत असलेली बॅटल नाही.")
+
+
+async def resume_accepted_battle(application: Application, challenge_id: str) -> None:
+    assert battle_state
     challenge = battle_state.get_challenge(challenge_id)
-    if challenge["status"] == "pending":
-        await update.effective_message.reply_text("✅ तुमचे Open Challenge ग्रुपमध्ये पाठवले आहे. आता प्रतिस्पर्ध्याची वाट पाहा.")
-    elif challenge["status"] == "accepted" and int(challenge["creator_id"]) == int(user.id):
-        await update.effective_message.reply_text("प्रतिस्पर्धीने आव्हान स्वीकारले आहे. सामना सुरू करण्यासाठी confirm करा.",
-            reply_markup=battle_confirm_keyboard(challenge_id))
-    elif challenge["status"] == "accepted":
-        await update.effective_message.reply_text("✅ तुम्ही private battle साठी तयार आहात. Challenger च्या confirm ची वाट पाहा.")
-        await send_challenger_confirm_prompt(context.application, challenge)
-    elif challenge["status"] == "active":
-        schedule_battle_timer(context.application, challenge_id)
-        await publish_battle_player_screen(context.application, challenge_id, user.id)
-    elif challenge["status"] == "completed":
-        await publish_battle_player_screen(context.application, challenge_id, user.id)
+    if not challenge or challenge["status"] != "accepted":
+        return
+    await send_accepted_waiting_prompt(application, challenge)
+    await send_challenger_confirm_prompt(application, challenge)
 
 
 async def battle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
