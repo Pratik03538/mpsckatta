@@ -1,7 +1,6 @@
 {
   "database_file": "mpsc_question_bank_final.db",
-  "size_bytes": 31821824,
-  "sha256": "b53197032fc1c2d4d32ea706124656caec0da388094dcda6fdeac5382c95df66",
+  "source_file": "/mnt/data/MPSC_Final_Subjectwise/MASTER_All_Questions_With_Status.csv",
   "source_rows": 25181,
   "counts": {
     "subjects": 8,
@@ -14,8 +13,83 @@
     "structural_review_questions": 116,
     "duplicate_option_questions": 116,
     "correct_answer_mismatches": 0,
+    "questions_with_not_four_options": [],
     "duplicate_question_ids": 0
   },
+  "subject_counts": [
+    {
+      "subject_id": 1,
+      "subject_slug": "economics",
+      "subject_name_en": "Economics",
+      "subject_name_mr": "अर्थशास्त्र",
+      "assigned_questions": 728,
+      "structurally_clean_questions": 726,
+      "structural_review_questions": 2
+    },
+    {
+      "subject_id": 2,
+      "subject_slug": "general-knowledge",
+      "subject_name_en": "General Knowledge & Current Affairs",
+      "subject_name_mr": "सामान्य ज्ञान व चालू घडामोडी",
+      "assigned_questions": 355,
+      "structurally_clean_questions": 354,
+      "structural_review_questions": 1
+    },
+    {
+      "subject_id": 3,
+      "subject_slug": "geography",
+      "subject_name_en": "Geography",
+      "subject_name_mr": "भूगोल",
+      "assigned_questions": 6467,
+      "structurally_clean_questions": 6439,
+      "structural_review_questions": 28
+    },
+    {
+      "subject_id": 4,
+      "subject_slug": "history",
+      "subject_name_en": "History",
+      "subject_name_mr": "इतिहास",
+      "assigned_questions": 8694,
+      "structurally_clean_questions": 8666,
+      "structural_review_questions": 28
+    },
+    {
+      "subject_id": 5,
+      "subject_slug": "marathi-grammar",
+      "subject_name_en": "Marathi Grammar",
+      "subject_name_mr": "मराठी व्याकरण",
+      "assigned_questions": 6051,
+      "structurally_clean_questions": 6012,
+      "structural_review_questions": 39
+    },
+    {
+      "subject_id": 6,
+      "subject_slug": "mathematics",
+      "subject_name_en": "Mathematics",
+      "subject_name_mr": "गणित",
+      "assigned_questions": 127,
+      "structurally_clean_questions": 125,
+      "structural_review_questions": 2
+    },
+    {
+      "subject_id": 7,
+      "subject_slug": "polity",
+      "subject_name_en": "Polity",
+      "subject_name_mr": "राज्यशास्त्र",
+      "assigned_questions": 562,
+      "structurally_clean_questions": 557,
+      "structural_review_questions": 5
+    },
+    {
+      "subject_id": 8,
+      "subject_slug": "science",
+      "subject_name_en": "Science",
+      "subject_name_mr": "विज्ञान",
+      "assigned_questions": 86,
+      "structurally_clean_questions": 86,
+      "structural_review_questions": 0
+    }
+  ],
   "integrity_check": "ok",
   "foreign_key_error_count": 0,
   "checks": {
@@ -28,9 +102,11 @@
     "source_row_count_preserved": true,
     "student_ready_count_matches_expected": true
   },
-  "limitations": [
-    "The database binary is not included in this GitHub commit; see DATABASE_BINARY_UPLOAD_PENDING.md.",
-    "Answer-to-option references are structurally validated; factual answer correctness is not certified against official MPSC final answer keys.",
-    "Questions without high-confidence subject assignment remain subject_id NULL and are exposed via review_questions."
+  "all_checks_passed": true,
+  "notes": [
+    "This database includes all source master rows. Questions without a confidently assigned subject remain with subject_id NULL and are visible in review_questions.",
+    "student_ready_questions is a convenience view limited to questions with an assigned subject and passing MCQ structure/answer-link checks.",
+    "Correct-option linkage is structurally validated against source option text; factual correctness of the answer is not certified against official MPSC final answer keys.",
+    "Source topic taxonomy is retained as source metadata only; corrupted/collided topic labels are not presented as verified topics."
   ]
 }

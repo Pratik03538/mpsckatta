@@ -1,7 +1,7 @@
--- Subject totals
+-- 1) Questions by subject and readiness
 SELECT * FROM subject_question_counts ORDER BY subject_name_en;
 
--- One question with all option IDs and the correct option reference
+-- 2) One question, all option IDs, and correct answer reference
 SELECT q.question_id, s.subject_slug, q.question_text_mr,
        o.option_id, o.option_key, o.option_text,
        a.correct_option_id, a.correct_option_key, a.correct_answer_text
@@ -12,19 +12,19 @@ JOIN answers a ON a.question_id=q.question_id
 WHERE q.question_id='18556'
 ORDER BY o.sort_order;
 
--- Student-ready questions for one subject
+-- 3) Student-ready bank for a subject
 SELECT * FROM student_ready_questions
 WHERE subject_slug='history'
 ORDER BY question_id;
 
--- All records that need manual review
+-- 4) Questions requiring subject or MCQ review
 SELECT question_id, subject_id, source_subject_slug,
        mcq_structure_status, duplicate_option_status,
        correct_answer_link_status, audit_warnings
 FROM review_questions
 ORDER BY question_id;
 
--- This count must be zero: answer key/text must match the referenced option
+-- 5) Verify every answer points to the correct option row
 SELECT COUNT(*) AS invalid_answer_references
 FROM answers a
 JOIN options o ON o.option_id=a.correct_option_id
