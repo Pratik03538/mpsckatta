@@ -124,18 +124,18 @@ def length_keyboard(slug: str) -> InlineKeyboardMarkup:
     ])
 
 
-def question_keyboard(session_id: str, answered: bool = False) -> InlineKeyboardMarkup:
+def question_keyboard(session_id: str, position: int, answered: bool = False) -> InlineKeyboardMarkup:
     if answered:
-        rows = [[InlineKeyboardButton("➡️ Next Question", callback_data=f"next:{session_id}")]]
+        rows = [[InlineKeyboardButton("➡️ Continue", callback_data=f"next:{session_id}")]]
     else:
         rows = [
             [
-                InlineKeyboardButton("🅰 A", callback_data=f"ans:{session_id}:A"),
-                InlineKeyboardButton("🅱 B", callback_data=f"ans:{session_id}:B"),
+                InlineKeyboardButton("🅰 A", callback_data=f"ans:{session_id}:{position}:A"),
+                InlineKeyboardButton("🅱 B", callback_data=f"ans:{session_id}:{position}:B"),
             ],
             [
-                InlineKeyboardButton("🅲 C", callback_data=f"ans:{session_id}:C"),
-                InlineKeyboardButton("🅳 D", callback_data=f"ans:{session_id}:D"),
+                InlineKeyboardButton("🅲 C", callback_data=f"ans:{session_id}:{position}:C"),
+                InlineKeyboardButton("🅳 D", callback_data=f"ans:{session_id}:{position}:D"),
             ],
         ]
     rows.append([InlineKeyboardButton("📤 Submit Test", callback_data=f"submitask:{session_id}")])
@@ -216,10 +216,10 @@ def render_quiz_screen(session_id: str, user_id: int) -> tuple[str, InlineKeyboa
     selected = sq.get("selected_option_key")
     if selected:
         lines.extend(["━━━━━━━━━━━━━━━━━━━━", answer_text(row, str(selected))])
-        keyboard = question_keyboard(session_id, answered=True)
+        keyboard = question_keyboard(session_id, position, answered=True)
     else:
         lines.append("<i>Select one option below. Your answer is saved immediately.</i>")
-        keyboard = question_keyboard(session_id, answered=False)
+        keyboard = question_keyboard(session_id, position, answered=False)
 
     return "\n".join(lines), keyboard
 
@@ -246,7 +246,8 @@ def render_result(summary: dict[str, Any]) -> str:
         f"{title}\n"
         f"<i>{reason}</i>\n\n"
         "╭━━━ <b>YOUR RESULT</b> ━━━╮\n"
-        f"🏆 Score: <b>{summary['correct']} / {summary['total']}</b>\n"
+        f"🧮 Total questions: <b>{summary['total']}</b>\n"
+        f"🏆 Final score: <b>{summary['correct']} / {summary['total']}</b>\n"
         f"✅ Correct: <b>{summary['correct']}</b>\n"
         f"❌ Incorrect: <b>{summary['incorrect']}</b>\n"
         f"⬜ Unanswered: <b>{summary['unanswered']}</b>\n"
@@ -257,6 +258,79 @@ def render_result(summary: dict[str, Any]) -> str:
         "Your result and progress have been saved."
     )
 
+
+
+
+def result_keyboard(session_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📖 View Answers", callback_data=f"review:{session_id}:0")],
+        [InlineKeyboardButton("🏠 Main Menu", callback_data="menu:home")],
+    ])
+
+
+def review_keyboard(session_id: str, position: int, total: int) -> InlineKeyboardMarkup:
+    navigation = []
+    if position > 0:
+        navigation.append(InlineKeyboardButton("⬅️ Previous", callback_data=f"review:{session_id}:{position - 1}"))
+    if position + 1 < total:
+        navigation.append(InlineKeyboardButton("Next ➡️", callback_data=f"review:{session_id}:{position + 1}"))
+    rows = [navigation] if navigation else []
+    rows.append([InlineKeyboardButton("↩️ Back to Result", callback_data=f"result:{session_id}")])
+    return InlineKeyboardMarkup(rows)
+
+
+def render_review_screen(session_id: str, user_id: int, position: int) -> tuple[str, InlineKeyboardMarkup]:
+    """Render one persisted question's selected answer and the correct answer."""
+    assert bank and state
+    session = state.session(session_id, user_id)
+    if not session or session["status"] != "completed":
+        raise BankError("This test review is not available")
+    total = int(session["question_count"])
+    if position < 0 or position >= total:
+        raise ValueError("Review question is out of range")
+    item = state.session_question(session_id, position)
+    if not item:
+        raise BankError("Saved question review is missing")
+    row = bank.question(item["question_id"])
+    if not row:
+        raise BankError("Question is missing from the question bank")
+
+    selected = item.get("selected_option_key")
+    correct = str(row.get("correct_option_key") or "").upper()
+    if selected is None:
+        status = "⚪ <b>NOT ANSWERED</b>"
+        your_answer = "Not answered"
+    elif (bool(item.get("is_correct")) if item.get("is_correct") is not None else str(selected).upper() == correct):
+        status = "✅ <b>YOUR ANSWER IS CORRECT</b>"
+        your_answer = f"{esc(selected)}. {esc(row.get(f'option_{str(selected).lower()}') or '')}"
+    else:
+        status = "❌ <b>YOUR ANSWER IS INCORRECT</b>"
+        your_answer = f"{esc(selected)}. {esc(row.get(f'option_{str(selected).lower()}') or '')}"
+
+    option_rows = []
+    for key in "ABCD":
+        marker = "✅" if key == correct else ("❌" if key == str(selected).upper() else "▫️")
+        option_rows.append(
+            f"{marker} <b>{key}.</b> {esc(short(str(row.get(f'option_{key.lower()}') or '—'), 230))}"
+        )
+    correct_text = row.get(f"option_{correct.lower()}") if correct in "ABCD" else row.get("correct_answer_text")
+    explanation = row.get("explanation_mr") or row.get("explanation_en") or ""
+    lines = [
+        "╭━━━ <b>ANSWER REVIEW</b> ━━━╮",
+        f"🧩 <b>Question {position + 1} of {total}</b>",
+        status,
+        "━━━━━━━━━━━━━━━━━━━━",
+        esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or "Question unavailable"), 1050)),
+        "",
+        *option_rows,
+        "",
+        f"<b>Your answer:</b> {your_answer}",
+        f"<b>Correct answer:</b> {esc(correct)}. {esc(short(str(correct_text or ''), 320))}",
+    ]
+    if explanation:
+        lines.extend(["", "<b>Explanation</b>", esc(short(str(explanation), 500))])
+    lines.extend(["", f"<i>Review {position + 1} / {total} · Use Previous / Next to browse</i>"])
+    return "\n".join(lines), review_keyboard(session_id, position, total)
 
 def cancel_timer(application: Application, session_id: str) -> None:
     tasks = application.bot_data.setdefault("quiz_timer_tasks", {})
@@ -277,7 +351,7 @@ async def publish_session_screen(application: Application, session_id: str, user
     if session["status"] == "completed":
         summary = state.session_summary(session_id, user_id)
         text = render_result(summary) if summary else "Test submitted."
-        markup = main_menu(user_id)
+        markup = result_keyboard(session_id) if summary else main_menu(user_id)
         forget_timer(application, session_id)
     elif session["status"] == "cancelled":
         text = "This test was cancelled."
@@ -287,7 +361,7 @@ async def publish_session_screen(application: Application, session_id: str, user
         if session["deadline_at"] is not None and time.time() >= float(session["deadline_at"]):
             summary = state.submit_session(session_id, user_id, "time_expired")
             text = render_result(summary) if summary else "Time is over. Test submitted."
-            markup = main_menu(user_id)
+            markup = result_keyboard(session_id) if summary else main_menu(user_id)
             forget_timer(application, session_id)
         else:
             rendered = render_quiz_screen(session_id, user_id)
@@ -371,7 +445,7 @@ async def show_result_in_callback(query, application: Application, session_id: s
     await query.edit_message_text(
         render_result(summary),
         parse_mode=ParseMode.HTML,
-        reply_markup=main_menu(user_id),
+        reply_markup=result_keyboard(session_id),
         disable_web_page_preview=True,
     )
 
@@ -631,7 +705,15 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
 
         if data.startswith("ans:"):
-            _, session_id, selected = data.split(":", 2)
+            parts = data.split(":")
+            if len(parts) != 4:
+                await query.edit_message_text(
+                    "This quiz screen is outdated. Please use /start and resume your test.",
+                    reply_markup=main_menu(user.id),
+                )
+                return
+            _, session_id, raw_position, selected = parts
+            position = int(raw_position)
             if selected not in {"A", "B", "C", "D"}:
                 raise ValueError("Invalid option")
             session = state.session(session_id, user.id)
@@ -642,38 +724,106 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 else:
                     await query.edit_message_text("This test is no longer active.", reply_markup=main_menu(user.id))
                 return
-            position = int(session["current_index"])
+
+            current_position = int(session["current_index"])
+            if position != current_position:
+                rendered = render_quiz_screen(session_id, user.id)
+                if rendered:
+                    text, markup = rendered
+                    await query.edit_message_text(
+                        text,
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=markup,
+                        disable_web_page_preview=True,
+                    )
+                return
+
             sq = state.session_question(session_id, position)
             if not sq:
                 raise BankError("Current test item is missing")
             row = bank.question(sq["question_id"])
             if not row:
                 raise BankError("Question is missing from the question bank")
+
             if sq["selected_option_key"] is None:
-                state.record_answer(
+                saved = state.record_answer(
                     session_id,
                     user.id,
                     position,
                     selected,
                     selected == row["correct_option_key"],
                 )
+                if not saved:
+                    latest = state.session(session_id, user.id)
+                    if latest and latest["status"] == "completed":
+                        await show_result_in_callback(query, context.application, session_id, user.id)
+                        return
+                    rendered = render_quiz_screen(session_id, user.id)
+                    if rendered:
+                        text, markup = rendered
+                        await query.edit_message_text(
+                            text,
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=markup,
+                            disable_web_page_preview=True,
+                        )
+                    return
+
             latest = state.session(session_id, user.id)
             if latest and latest["status"] == "completed":
                 await show_result_in_callback(query, context.application, session_id, user.id)
-            else:
-                rendered = render_quiz_screen(session_id, user.id)
-                if not rendered:
-                    raise BankError("Could not refresh the current question")
-                text, markup = rendered
-                await query.edit_message_text(
-                    text,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=markup,
-                    disable_web_page_preview=True,
-                )
+                return
+
+            advanced = state.advance(session_id, user.id)
+            latest = state.session(session_id, user.id)
+            if not latest or latest["status"] == "completed" or advanced is None:
+                if latest and latest["status"] == "completed":
+                    await show_result_in_callback(query, context.application, session_id, user.id)
+                else:
+                    await query.edit_message_text(
+                        "The test could not be advanced. Your saved answers are safe. Use /start to resume.",
+                        reply_markup=main_menu(user.id),
+                    )
+                return
+
+            rendered = render_quiz_screen(session_id, user.id)
+            if not rendered:
+                raise BankError("Next question could not be loaded")
+            text, markup = rendered
+            await query.edit_message_text(
+                text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
             return
 
-        if data.startswith("next:"):
+        if data.startswith("review:"):
+            _, session_id, raw_position = data.split(":", 2)
+            text, markup = render_review_screen(session_id, user.id, int(raw_position))
+            await query.edit_message_text(
+                text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+            return
+
+        if data.startswith("result:"):
+            session_id = data.split(":", 1)[1]
+            summary = state.session_summary(session_id, user.id)
+            if not summary:
+                await query.edit_message_text("Test result could not be found.", reply_markup=main_menu(user.id))
+                return
+            await query.edit_message_text(
+                render_result(summary),
+                parse_mode=ParseMode.HTML,
+                reply_markup=result_keyboard(session_id),
+                disable_web_page_preview=True,
+            )
+            return
+
+        if data.startswith("next:")
             session_id = data.split(":", 1)[1]
             session = state.session(session_id, user.id)
             if not session or session["status"] != "active":
