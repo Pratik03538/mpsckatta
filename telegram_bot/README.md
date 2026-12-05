@@ -8,6 +8,7 @@ Telegram quiz bot for the normalized mpsc_student_ready_22965.db database.
 - The entire test receives one minute per question: 5 questions = 5 minutes, 10 = 10 minutes, 20 = 20 minutes and 30 = 30 minutes. There is no separate per-question timer.
 - A single clean test card shows the subject, current question, answered progress bar, remaining time and four answer choices.
 - Answers are saved immediately and the next question opens automatically; the final answer submits the test.
+- No correct/incorrect feedback or explanation is shown between questions; all answer checking is deferred until the test is submitted.
 - A duplicate, stale/out-of-order tap or an answer after the server deadline is rejected.
 - The result screen shows the total question count and final score. **View Answers** opens a paginated review showing your answer, whether it was correct, the correct option and any available explanation.
 - Submit early with a confirmation step, or let the server deadline auto-submit the test. Unanswered items are shown as unanswered in the review.
