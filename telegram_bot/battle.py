@@ -460,7 +460,7 @@ class BattleState:
             answer=con.execute("SELECT selected_option_key,is_correct,elapsed_ms FROM battle_answers WHERE challenge_id=? AND user_id=? AND position=?",(challenge_id,int(user_id),int(position))).fetchone()
             return {"question_id":str(ids[int(position)]),"position":int(position),"question_count":int(battle["question_count"]),"player":dict(answer) if answer else None}
 
-    def active_challenges(self) -> list[dict[str, Any]]
+    def active_challenges(self) -> list[dict[str, Any]]:
         with self._connect() as con:
             rows = con.execute(
                 "SELECT challenge_id FROM battle_challenges WHERE status='active'"
