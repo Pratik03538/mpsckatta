@@ -203,6 +203,19 @@ class BattleStateTests(unittest.TestCase):
         self.assertIsNone(player["ephemeral_message_id"])
         self.assertIsNone(player["screen_nonce"])
 
+    def test_active_challenges_returns_full_records_for_restart_recovery(self):
+        active = self._accepted(now=14000)
+        self._start(active, now=14010)
+        pending = self._pending(now=15000)
+        self.assertEqual(self.state.get_challenge(pending)["status"], "pending")
+
+        active_rows = self.state.active_challenges()
+        self.assertEqual(len(active_rows), 1)
+        self.assertEqual(active_rows[0]["challenge_id"], active)
+        self.assertEqual(active_rows[0]["status"], "active")
+        self.assertEqual({p["user_id"] for p in active_rows[0]["players"]}, {101, 202})
+        self.assertNotIn(pending, [row["challenge_id"] for row in active_rows])
+
     def test_restart_preserves_each_players_group_feed_progress_timer_and_nonce(self):
         challenge = self._accepted(now=13000, seconds=45)
         self._start(challenge, now=13010)

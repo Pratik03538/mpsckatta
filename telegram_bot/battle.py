@@ -302,6 +302,21 @@ class BattleState:
         return [{"challenge_id":str(r["challenge_id"]),"status":str(r["status"]),
                  "expires_at":float(r["accepted_at"] if r["status"]=="accepted" else r["created_at"])+CHALLENGE_TTL_SECONDS} for r in rows]
 
+    def active_challenges(self) -> list[dict[str, Any]]:
+        """Return full persisted battle records that are still active.
+
+        Used by bot startup to restore one independent timer task per player.
+        """
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT challenge_id FROM battle_challenges WHERE status='active' ORDER BY started_at"
+            ).fetchall()
+        challenges = [
+            self.get_challenge(str(row["challenge_id"]))
+            for row in rows
+        ]
+        return [challenge for challenge in challenges if challenge is not None]
+
     def expire_pending_challenge(self, challenge_id: str, now: float | None = None) -> bool:
         timestamp=time.time() if now is None else float(now)
         with self._connect() as con:
