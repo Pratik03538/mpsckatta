@@ -161,7 +161,7 @@ def submit_confirmation_keyboard(session_id: str) -> InlineKeyboardMarkup:
 
 def option_lines(row: dict[str, Any]) -> str:
     return "\n".join(
-        f"<b>{key}.</b> {esc(short(str(row.get(f'option_{key.lower()}') or '—'), 420))}"
+        f"<b>{key}.</b> {esc(short(str(row.get(f'option_{key.lower()}') or '—'), 260))}"
         for key in "ABCD"
     )
 
@@ -174,10 +174,10 @@ def answer_text(row: dict[str, Any], selected: str) -> str:
     text = (
         f"{status}\n"
         f"Your answer: <b>{esc(selected)}</b>\n"
-        f"Correct answer: <b>{esc(correct)}</b> — {esc(short(str(row.get('correct_answer_text') or ''), 650))}"
+        f"Correct answer: <b>{esc(correct)}</b> — {esc(short(str(row.get('correct_answer_text') or ''), 420))}"
     )
     if explanation:
-        text += f"\n\n<b>Explanation</b>\n{esc(short(str(explanation), 950))}"
+        text += f"\n\n<b>Explanation</b>\n{esc(short(str(explanation), 650))}"
     return text
 
 
@@ -217,7 +217,7 @@ def render_quiz_screen(session_id: str, user_id: int) -> tuple[str, InlineKeyboa
         f"<code>{progress}</code>  <b>{round(100 * metrics['attempted'] / total) if total else 0}%</b>",
         timer_label,
         "━━━━━━━━━━━━━━━━━━━━",
-        esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or "Question unavailable"), 1500)),
+        esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or "Question unavailable"), 1050)),
         "",
         option_lines(row),
         "",
