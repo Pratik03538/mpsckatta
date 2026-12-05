@@ -16,6 +16,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 
 from storage import BankError, BotState, QuestionBank, quiz_duration_seconds
+from battle import BattleError, BattleState, QUESTION_SECONDS
 
 BOT_DIR = Path(__file__).resolve().parent
 ROOT = BOT_DIR.parent
@@ -37,6 +38,7 @@ logger = logging.getLogger("mpsc-telegram-bot")
 
 bank: QuestionBank | None = None
 state: BotState | None = None
+battle_state: BattleState | None = None
 
 
 def esc(value: object) -> str:
@@ -488,6 +490,620 @@ async def show_result_in_callback(query, application: Application, session_id: s
     )
 
 
+
+def battle_panel_keyboard(chat_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⚔️ नवीन आव्हान द्या", callback_data=f"bpanel:{chat_id}")]
+    ])
+
+
+def battle_subject_keyboard(draft_id: str) -> InlineKeyboardMarkup:
+    assert bank is not None
+    rows = [[InlineKeyboardButton("🎲 सर्व विषय", callback_data=f"bsub:{draft_id}:all")]]
+    for item in bank.subjects():
+        label = f"{item['name_mr'] or 'इतर विषय'} · {marathi_count(item['count'])}"
+        rows.append([
+            InlineKeyboardButton(
+                label[:60],
+                callback_data=f"bsub:{draft_id}:{item['slug']}",
+            )
+        ])
+    return InlineKeyboardMarkup(rows)
+
+
+def battle_length_keyboard(draft_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("५ प्रश्न", callback_data=f"blen:{draft_id}:5"),
+            InlineKeyboardButton("१० प्रश्न", callback_data=f"blen:{draft_id}:10"),
+            InlineKeyboardButton("१५ प्रश्न", callback_data=f"blen:{draft_id}:15"),
+        ]
+    ])
+
+
+def battle_invite_keyboard(challenge_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🤝 आव्हान स्वीकारा", callback_data=f"bacc:{challenge_id}")],
+        [InlineKeyboardButton("✖️ आव्हान रद्द करा", callback_data=f"bcancel:{challenge_id}")],
+    ])
+
+
+def battle_answer_keyboard(challenge_id: str, position: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("अ", callback_data=f"bans:{challenge_id}:{position}:A"),
+            InlineKeyboardButton("ब", callback_data=f"bans:{challenge_id}:{position}:B"),
+        ],
+        [
+            InlineKeyboardButton("क", callback_data=f"bans:{challenge_id}:{position}:C"),
+            InlineKeyboardButton("ड", callback_data=f"bans:{challenge_id}:{position}:D"),
+        ],
+    ])
+
+
+def battle_review_keyboard(challenge_id: str, position: int, total: int) -> InlineKeyboardMarkup:
+    nav = []
+    if position > 0:
+        nav.append(InlineKeyboardButton(
+            "⬅️ मागचा प्रश्न",
+            callback_data=f"brev:{challenge_id}:{position - 1}",
+        ))
+    if position + 1 < total:
+        nav.append(InlineKeyboardButton(
+            "पुढचा प्रश्न ➡️",
+            callback_data=f"brev:{challenge_id}:{position + 1}",
+        ))
+    rows = [nav] if nav else []
+    rows.append([InlineKeyboardButton("↩️ निकालाकडे परत जा", callback_data=f"bresult:{challenge_id}")])
+    return InlineKeyboardMarkup(rows)
+
+
+def format_battle_time(milliseconds: int) -> str:
+    milliseconds = max(0, int(milliseconds))
+    minutes, rest = divmod(milliseconds, 60_000)
+    seconds, millis = divmod(rest, 1_000)
+    return f"{minutes:02d}:{seconds:02d}.{millis // 10:02d}".translate(MARATHI_DIGITS)
+
+
+def battle_lock(application: Application, challenge_id: str) -> asyncio.Lock:
+    locks = application.bot_data.setdefault("battle_locks", {})
+    return locks.setdefault(challenge_id, asyncio.Lock())
+
+
+def render_battle_invite(challenge: dict[str, Any]) -> str:
+    subject = subject_title(challenge.get("subject_slug"))
+    count = marathi_number(challenge["question_count"])
+    creator = esc(challenge["creator_name"])
+    return (
+        "╭━━━ <b>एमपीएससी कट्टा · बॅटल एरिना</b> ━━━╮\n"
+        "⚔️ <b>नवीन ज्ञानयुद्धाचे आव्हान!</b>\n\n"
+        f"👤 आव्हान देणारा: <b>{creator}</b>\n"
+        f"📚 विषय: <b>{esc(subject)}</b>\n"
+        f"🧩 प्रश्न: <b>{count}</b>\n"
+        "⏱ प्रत्येक प्रश्नासाठी जास्तीत जास्त ६० सेकंद\n\n"
+        "दुसऱ्या सदस्याने आव्हान स्वीकारताच दोन्ही खेळाडूंसाठी एकच प्रश्न सुरू होईल.\n"
+        "पहिला स्वीकारणारा प्रतिस्पर्धी बनेल. आव्हान १० मिनिटांत स्वीकारले नाही तर ते संपेल."
+    )
+
+
+def render_battle_question(challenge_id: str) -> tuple[str, InlineKeyboardMarkup] | None:
+    assert bank and battle_state
+    battle = battle_state.get_challenge(challenge_id)
+    if not battle or battle["status"] != "active":
+        return None
+    position = int(battle["current_index"])
+    question_id = battle["question_ids"][position]
+    row = bank.question(question_id)
+    if not row:
+        raise BattleError("प्रश्नसंचात हा प्रश्न सापडला नाही.")
+
+    total = int(battle["question_count"])
+    remaining = max(
+        0,
+        math.ceil(float(battle["question_deadline_at"] or time.time()) - time.time()),
+    )
+    answers = {
+        int(item["user_id"])
+        for item in battle["answers"]
+        if int(item["position"]) == position
+    }
+    player_lines = []
+    for player in battle["players"]:
+        name = esc(player["display_name"])
+        if int(player["user_id"]) in answers:
+            player_lines.append(f"✅ <b>{name}</b> — उत्तर नोंदवले")
+        else:
+            player_lines.append(f"⏳ <b>{name}</b> — उत्तर बाकी")
+
+    subject = row.get("subject_name_mr") or subject_title(battle.get("subject_slug"))
+    timer = f"⏱ <b>या प्रश्नासाठी उरलेला वेळ: {marathi_number(remaining)} सेकंद</b>"
+    if remaining <= 10:
+        timer = f"🚨 <b>शेवटचे {marathi_number(remaining)} सेकंद!</b>"
+
+    question_text = row.get("question_text_mr") or row.get("question_text_en") or "हा प्रश्न उपलब्ध नाही."
+    lines = [
+        "╭━━━ <b>एमपीएससी कट्टा · बॅटल एरिना</b> ━━━╮",
+        "⚔️ <b>दोन खेळाडू · समान प्रश्न · समान वेळ</b>",
+        f"📚 विषय: <b>{esc(subject)}</b>",
+        f"🧩 प्रश्न: <b>{marathi_number(position + 1)} / {marathi_number(total)}</b>",
+        timer,
+        "━━━━━━━━━━━━━━━━━━━━",
+        esc(short(str(question_text), 1150)),
+        "",
+        option_lines(row),
+        "",
+        *player_lines,
+        "",
+        "<i>दोघांची उत्तरे नोंदवल्यावरच पुढचा समान प्रश्न उघडेल. बरोबर की चूक हे निकालानंतरच दिसेल.</i>",
+    ]
+    return "\n".join(lines), battle_answer_keyboard(challenge_id, position)
+
+
+def render_battle_result(challenge_id: str) -> str:
+    assert battle_state
+    battle = battle_state.result(challenge_id)
+    if not battle:
+        return "या लढतीचा निकाल अद्याप उपलब्ध नाही."
+    players = battle["players"]
+    if int(battle["winner_id"] or 0) == 0 or battle["winner_id"] is None:
+        headline = "🤝 <b>लढत बरोबरीत सुटली!</b>"
+        reason = "दोघांचे गुण आणि एकूण उत्तर देण्याचा वेळ समान आहे."
+    else:
+        winner = next((p for p in players if int(p["user_id"]) == int(battle["winner_id"])), None)
+        headline = f"🏆 <b>विजेता: {esc(winner['display_name'] if winner else 'खेळाडू')}</b>"
+        reason = (
+            "दोघांचे गुण समान होते; कमी वेळ घेणारा खेळाडू विजयी ठरला."
+            if battle["winner_reason"] == "time"
+            else "जास्त बरोबर उत्तरे दिल्यामुळे विजय मिळाला."
+        )
+
+    lines = [
+        "╭━━━ <b>बॅटल एरिनाचा अंतिम निकाल</b> ━━━╮",
+        headline,
+        f"<i>{reason}</i>",
+        "━━━━━━━━━━━━━━━━━━━━",
+    ]
+    for player in players:
+        lines.append(
+            f"👤 <b>{esc(player['display_name'])}</b>\n"
+            f"✅ गुण: <b>{marathi_number(player['correct_count'])} / {marathi_number(battle['question_count'])}</b>\n"
+            f"⏱ उत्तर देण्याचा एकूण वेळ: <b>{format_battle_time(player['total_time_ms'])}</b>"
+        )
+    lines.extend([
+        "━━━━━━━━━━━━━━━━━━━━",
+        "निकाल: आधी बरोबर उत्तरांची संख्या, त्यानंतर प्रत्येक प्रश्नासाठी लागलेल्या वेळेची बेरीज. दोन्ही समान असल्यासच बरोबरी.",
+    ])
+    return "\n".join(lines)
+
+
+def render_battle_review(challenge_id: str, position: int) -> tuple[str, InlineKeyboardMarkup]:
+    assert bank and battle_state
+    review = battle_state.answer_review(challenge_id, position)
+    if not review:
+        raise BattleError("उत्तरांचा आढावा उपलब्ध नाही.")
+    row = bank.question(review["question_id"])
+    if not row:
+        raise BattleError("प्रश्नसंचात हा प्रश्न सापडला नाही.")
+    correct = str(row.get("correct_option_key") or "").upper()
+    your_lines = []
+    for player in review["players"]:
+        selected = player.get("selected_option_key")
+        selected_text = (
+            "वेळेत उत्तर दिले नाही"
+            if selected is None
+            else f"{option_label(selected)}. {esc(row.get(f'option_{str(selected).lower()}') or '')}"
+        )
+        status = "✅ बरोबर" if player.get("is_correct") == 1 else (
+            "⚪ उत्तर नाही" if selected is None else "❌ चूक"
+        )
+        your_lines.append(
+            f"👤 <b>{esc(player['display_name'])}</b>\n"
+            f"उत्तर: {selected_text}\nस्थिती: {status}\n"
+            f"वेळ: {format_battle_time(player['elapsed_ms'])}"
+        )
+    correct_text = row.get(f"option_{correct.lower()}") if correct in "ABCD" else ""
+    explanation = row.get("explanation_mr") or ""
+    lines = [
+        "╭━━━ <b>बॅटल प्रश्नांचा आढावा</b> ━━━╮",
+        f"🧩 प्रश्न {marathi_number(position + 1)} / {marathi_number(review['question_count'])}",
+        esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or ""), 1100)),
+        "",
+        option_lines(row),
+        "",
+        *your_lines,
+        "",
+        f"<b>योग्य उत्तर:</b> {option_label(correct)}. {esc(short(str(correct_text or ''), 320))}",
+    ]
+    if explanation:
+        lines.extend(["", "<b>स्पष्टीकरण</b>", esc(short(str(explanation), 550))])
+    return "\n".join(lines), battle_review_keyboard(
+        challenge_id, position, int(review["question_count"])
+    )
+
+
+async def publish_battle_screen(application: Application, challenge_id: str) -> None:
+    assert battle_state
+    battle = battle_state.get_challenge(challenge_id)
+    if not battle or not battle.get("message_id"):
+        return
+    if battle["status"] == "active":
+        rendered = render_battle_question(challenge_id)
+        if not rendered:
+            return
+        text, markup = rendered
+    elif battle["status"] == "completed":
+        text, markup = render_battle_result(challenge_id), InlineKeyboardMarkup([
+            [InlineKeyboardButton("📖 उत्तरे आणि स्पष्टीकरण पाहा", callback_data=f"brev:{challenge_id}:0")]
+        ])
+    elif battle["status"] in {"cancelled", "expired"}:
+        text = "हे आव्हान रद्द केले आहे किंवा स्वीकारण्याची वेळ संपली आहे."
+        markup = None
+    else:
+        return
+
+    try:
+        await application.bot.edit_message_text(
+            chat_id=int(battle["chat_id"]),
+            message_id=int(battle["message_id"]),
+            text=text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=markup,
+            disable_web_page_preview=True,
+        )
+    except BadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            logger.info("बॅटल स्क्रीन बदलता आली नाही (%s): %s", challenge_id, exc)
+    except TelegramError:
+        logger.exception("बॅटल स्क्रीन अद्ययावत करता आली नाही: %s", challenge_id)
+
+
+async def battle_timer_loop(application: Application, challenge_id: str) -> None:
+    try:
+        while True:
+            assert battle_state
+            async with battle_lock(application, challenge_id):
+                battle = battle_state.get_challenge(challenge_id)
+                if not battle or battle["status"] != "active":
+                    return
+                if time.time() >= float(battle["question_deadline_at"]):
+                    battle_state.advance_expired_question(challenge_id)
+                await publish_battle_screen(application, challenge_id)
+                latest = battle_state.get_challenge(challenge_id)
+                if not latest or latest["status"] != "active":
+                    return
+            await asyncio.sleep(1)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("बॅटलची वेळ मोजताना अडचण आली: %s", challenge_id)
+
+
+def schedule_battle_timer(application: Application, challenge_id: str) -> None:
+    tasks = application.bot_data.setdefault("battle_timer_tasks", {})
+    current = tasks.get(challenge_id)
+    if current and not current.done():
+        return
+    tasks[challenge_id] = application.create_task(
+        battle_timer_loop(application, challenge_id),
+        name=f"mpsc-battle-timer-{challenge_id}",
+    )
+
+
+def cancel_battle_timer(application: Application, challenge_id: str) -> None:
+    tasks = application.bot_data.setdefault("battle_timer_tasks", {})
+    task = tasks.pop(challenge_id, None)
+    if task and not task.done():
+        task.cancel()
+
+
+async def channel_member_verified(bot, chat_id: int, user_id: int) -> bool:
+    try:
+        member = await bot.get_chat_member(chat_id, user_id)
+    except TelegramError:
+        return False
+    status = str(member.status)
+    if status in {"member", "administrator", "creator"}:
+        return True
+    return status == "restricted" and bool(getattr(member, "is_member", False))
+
+
+async def battle_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    user = update.effective_user
+    if not chat or not user or not battle_state:
+        return
+    if chat.type not in {ChatType.GROUP, ChatType.SUPERGROUP}:
+        await update.effective_message.reply_text(
+            "ग्रुपमध्ये /battle वापरून आव्हान तयार करा. चॅनेलसाठी बॉटला प्रशासक करून वैयक्तिक संदेशातून /battlepanel @channel वापरा."
+        )
+        return
+    draft_id = battle_state.create_draft(
+        user.id,
+        user.full_name or user.first_name or "खेळाडू",
+        chat.id,
+        str(chat.type),
+    )
+    await update.effective_message.reply_text(
+        "⚔️ <b>नवीन बॅटल तयार करा</b>\n\nप्रथम विषय निवडा. त्यानंतर ५, १० किंवा १५ प्रश्न निवडता येतील.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=battle_subject_keyboard(draft_id),
+    )
+
+
+async def battlepanel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    user = update.effective_user
+    if not message or not user or not private_only(update):
+        if message:
+            await message.reply_text("ही आज्ञा बॉटच्या वैयक्तिक संदेशात वापरा: /battlepanel @channelusername")
+        return
+    if not context.args:
+        await message.reply_text(
+            "वापर: /battlepanel @channelusername\n\nचॅनेलमध्ये बॅटल पॅनेल लावण्यासाठी तुम्ही त्या चॅनेलचे प्रशासक असणे आणि बॉटला पोस्ट करण्याची परवानगी असणे आवश्यक आहे."
+        )
+        return
+    try:
+        channel = await context.bot.get_chat(context.args[0])
+        if channel.type != ChatType.CHANNEL:
+            await message.reply_text("दिलेला पत्ता टेलिग्राम चॅनेलचा नाही.")
+            return
+        actor = await context.bot.get_chat_member(channel.id, user.id)
+        if str(actor.status) not in {"administrator", "creator"}:
+            await message.reply_text("बॅटल पॅनेल लावण्यासाठी तुम्ही त्या चॅनेलचे प्रशासक असणे आवश्यक आहे.")
+            return
+        bot_user = await context.bot.get_me()
+        bot_member = await context.bot.get_chat_member(channel.id, bot_user.id)
+        if str(bot_member.status) not in {"administrator", "creator"} or not bool(
+            getattr(bot_member, "can_post_messages", str(bot_member.status) == "creator")
+        ):
+            await message.reply_text("प्रथम बॉटला चॅनेलमध्ये प्रशासक करा आणि संदेश पाठवण्याची परवानगी द्या.")
+            return
+        await context.bot.send_message(
+            chat_id=channel.id,
+            text=(
+                "╭━━━ <b>एमपीएससी कट्टा · बॅटल एरिना</b> ━━━╮\n"
+                "⚔️ <b>तुमच्या ज्ञानाची स्पर्धा करा!</b>\n\n"
+                "खालील बटण दाबून विषय निवडा, ५ / १० / १५ प्रश्नांचे आव्हान तयार करा आणि चॅनेलमधील दुसऱ्या सदस्याशी स्पर्धा करा.\n"
+                "दोघांनाही एकच प्रश्न एकाच वेळी मिळेल."
+            ),
+            parse_mode=ParseMode.HTML,
+            reply_markup=battle_panel_keyboard(channel.id),
+        )
+        await message.reply_text("✅ या चॅनेलमध्ये बॅटल पॅनेल लावले आहे.")
+    except TelegramError as exc:
+        logger.info("बॅटल पॅनेल तयार करता आले नाही: %s", exc)
+        await message.reply_text(
+            "चॅनेल उघडता आले नाही. चॅनेलचा username तपासा आणि बॉटला प्रशासक म्हणून जोडा."
+        )
+
+
+async def handle_battle_callback(query, context: ContextTypes.DEFAULT_TYPE, user) -> None:
+    assert bank and battle_state
+    data = query.data or ""
+    message = query.message
+    chat = message.chat if message else None
+    if not message or not chat:
+        await query.answer("ही बॅटल स्क्रीन उपलब्ध नाही.", show_alert=True)
+        return
+
+    if data.startswith("bpanel:"):
+        try:
+            expected_chat_id = int(data.split(":", 1)[1])
+        except ValueError:
+            await query.answer("चॅनेलची माहिती योग्य नाही.", show_alert=True)
+            return
+        if chat.type != ChatType.CHANNEL or chat.id != expected_chat_id:
+            await query.answer("हे बॅटल पॅनेल या चॅनेलसाठी नाही.", show_alert=True)
+            return
+        if not await channel_member_verified(context.bot, chat.id, user.id):
+            await query.answer("हे आव्हान स्वीकारण्यासाठी तुम्ही या चॅनेलचे सदस्य असणे आवश्यक आहे.", show_alert=True)
+            return
+        draft_id = battle_state.create_draft(
+            user.id,
+            user.full_name or user.first_name or "खेळाडू",
+            chat.id,
+            str(chat.type),
+        )
+        await query.answer("विषय निवडा.")
+        await context.bot.send_message(
+            chat_id=chat.id,
+            text=f"⚔️ <b>{esc(user.full_name or 'खेळाडू')}</b>, तुमच्या आव्हानासाठी विषय निवडा.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=battle_subject_keyboard(draft_id),
+        )
+        return
+
+    if data.startswith("bsub:"):
+        _, draft_id, slug = data.split(":", 2)
+        draft = battle_state.draft(draft_id)
+        if not draft or int(draft["creator_id"]) != int(user.id):
+            await query.answer("हे निवड करण्याचे पॅनेल दुसऱ्या सदस्यासाठी आहे.", show_alert=True)
+            return
+        if slug != "all" and slug not in {item["slug"] for item in bank.subjects()}:
+            await query.answer("हा विषय उपलब्ध नाही.", show_alert=True)
+            return
+        subject_slug = None if slug == "all" else slug
+        if not battle_state.set_draft_subject(draft_id, user.id, subject_slug):
+            await query.answer("या निवडीची वेळ संपली. पुन्हा आव्हान तयार करा.", show_alert=True)
+            return
+        title = subject_title(subject_slug)
+        await query.answer()
+        await query.edit_message_text(
+            f"📚 <b>{esc(title)}</b>\n\nया बॅटलमध्ये किती प्रश्न हवेत?",
+            parse_mode=ParseMode.HTML,
+            reply_markup=battle_length_keyboard(draft_id),
+        )
+        return
+
+    if data.startswith("blen:"):
+        _, draft_id, raw_count = data.split(":", 2)
+        draft = battle_state.draft(draft_id)
+        if not draft or int(draft["creator_id"]) != int(user.id):
+            await query.answer("हे निवड करण्याचे पॅनेल दुसऱ्या सदस्यासाठी आहे.", show_alert=True)
+            return
+        count = int(raw_count)
+        if count not in {5, 10, 15}:
+            await query.answer("५, १० किंवा १५ प्रश्न निवडा.", show_alert=True)
+            return
+        ids = bank.sample_question_ids(draft["subject_slug"], count)
+        if len(ids) != count:
+            await query.answer("या विषयासाठी पुरेसे वेगवेगळे प्रश्न उपलब्ध नाहीत.", show_alert=True)
+            return
+        challenge_id = battle_state.create_challenge(
+            draft_id, user.id, ids, count
+        )
+        challenge = battle_state.get_challenge(challenge_id)
+        if not challenge:
+            await query.answer("आव्हान तयार करता आले नाही.", show_alert=True)
+            return
+        text = render_battle_invite(challenge)
+        await query.answer("आव्हान तयार झाले!")
+        await query.edit_message_text(
+            text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=battle_invite_keyboard(challenge_id),
+            disable_web_page_preview=True,
+        )
+        battle_state.set_message_id(challenge_id, message.message_id)
+        return
+
+    if data.startswith("bcancel:"):
+        challenge_id = data.split(":", 1)[1]
+        battle = battle_state.get_challenge(challenge_id)
+        if not battle or int(battle["creator_id"]) != int(user.id):
+            await query.answer("हे आव्हान रद्द करण्याचा अधिकार तुमच्याकडे नाही.", show_alert=True)
+            return
+        if not battle_state.cancel_challenge(challenge_id, user.id):
+            await query.answer("हे आव्हान आधीच स्वीकारले गेले आहे किंवा संपले आहे.", show_alert=True)
+            return
+        await query.answer("आव्हान रद्द केले.")
+        await publish_battle_screen(context.application, challenge_id)
+        return
+
+    if data.startswith("bacc:"):
+        challenge_id = data.split(":", 1)[1]
+        battle = battle_state.get_challenge(challenge_id)
+        if not battle:
+            await query.answer("हे आव्हान सापडले नाही.", show_alert=True)
+            return
+        if int(battle["chat_id"]) != int(chat.id) or int(battle["message_id"] or 0) != int(message.message_id):
+            await query.answer("ही आव्हानाची जुनी किंवा दुसऱ्या ग्रुपमधील लिंक आहे.", show_alert=True)
+            return
+        if battle["chat_type"] == "channel" and not await channel_member_verified(context.bot, chat.id, user.id):
+            await query.answer("आव्हान स्वीकारण्यासाठी चॅनेलचे सदस्य असणे आवश्यक आहे.", show_alert=True)
+            return
+        outcome = battle_state.accept_challenge(
+            challenge_id,
+            user.id,
+            user.full_name or user.first_name or "खेळाडू",
+        )
+        if not outcome["accepted"]:
+            messages = {
+                "self": "तुम्ही स्वतःचे आव्हान स्वीकारू शकत नाही.",
+                "expired": "या आव्हानाची वेळ संपली आहे.",
+                "active": "हे आव्हान दुसऱ्या सदस्याने आधीच स्वीकारले आहे.",
+                "completed": "ही लढत पूर्ण झाली आहे.",
+                "cancelled": "हे आव्हान रद्द केले आहे.",
+            }
+            await query.answer(messages.get(outcome["reason"], "हे आव्हान स्वीकारता येत नाही."), show_alert=True)
+            if outcome["reason"] == "expired":
+                await publish_battle_screen(context.application, challenge_id)
+            return
+        await query.answer("लढत सुरू झाली!")
+        await publish_battle_screen(context.application, challenge_id)
+        schedule_battle_timer(context.application, challenge_id)
+        return
+
+    if data.startswith("bans:"):
+        _, challenge_id, raw_position, selected = data.split(":", 3)
+        position = int(raw_position)
+        async with battle_lock(context.application, challenge_id):
+            battle = battle_state.get_challenge(challenge_id)
+            if not battle:
+                await query.answer("ही लढत सापडली नाही.", show_alert=True)
+                return
+            if int(battle["chat_id"]) != int(chat.id) or int(battle["message_id"] or 0) != int(message.message_id):
+                await query.answer("ही लढतीची जुनी स्क्रीन आहे.", show_alert=True)
+                return
+            if battle["status"] != "active":
+                await query.answer("ही लढत पूर्ण झाली आहे.", show_alert=True)
+                return
+            if time.time() >= float(battle["question_deadline_at"]):
+                battle_state.advance_expired_question(challenge_id)
+                await query.answer("या प्रश्नाची वेळ संपली. पुढचा प्रश्न उघडत आहे.")
+                await publish_battle_screen(context.application, challenge_id)
+                latest = battle_state.get_challenge(challenge_id)
+                if latest and latest["status"] == "completed":
+                    cancel_battle_timer(context.application, challenge_id)
+                return
+            question_id = battle["question_ids"][position]
+            row = bank.question(question_id)
+            if not row:
+                await query.answer("प्रश्नसंचात हा प्रश्न सापडला नाही.", show_alert=True)
+                return
+            outcome = battle_state.record_answer(
+                challenge_id,
+                user.id,
+                position,
+                selected,
+                selected == str(row.get("correct_option_key") or "").upper(),
+            )
+            if not outcome["accepted"]:
+                messages = {
+                    "not_player": "या लढतीत तुम्ही खेळाडू नाही.",
+                    "duplicate": "तुमचे उत्तर आधीच नोंदवले आहे.",
+                    "stale_question": "हा प्रश्न बदलला आहे. सध्याच्या प्रश्नाचे उत्तर द्या.",
+                    "already_finished": "तुमची उत्तरे पूर्ण झाली आहेत.",
+                    "question_expired": "या प्रश्नाची वेळ संपली आहे.",
+                }
+                await query.answer(messages.get(outcome["reason"], "हे उत्तर स्वीकारता आले नाही."), show_alert=True)
+                if outcome["reason"] == "stale_question":
+                    await publish_battle_screen(context.application, challenge_id)
+                return
+            await query.answer("तुमचे उत्तर नोंदवले.")
+            await publish_battle_screen(context.application, challenge_id)
+            latest = battle_state.get_challenge(challenge_id)
+            if latest and latest["status"] == "completed":
+                cancel_battle_timer(context.application, challenge_id)
+        return
+
+    if data.startswith("brev:"):
+        _, challenge_id, raw_position = data.split(":", 2)
+        try:
+            text, markup = render_battle_review(challenge_id, int(raw_position))
+        except (BattleError, ValueError):
+            await query.answer("उत्तरांचा आढावा उपलब्ध नाही.", show_alert=True)
+            return
+        await query.answer()
+        await query.edit_message_text(
+            text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=markup,
+            disable_web_page_preview=True,
+        )
+        return
+
+    if data.startswith("bresult:"):
+        challenge_id = data.split(":", 1)[1]
+        battle = battle_state.result(challenge_id)
+        if not battle:
+            await query.answer("निकाल अद्याप उपलब्ध नाही.", show_alert=True)
+            return
+        await query.answer()
+        await query.edit_message_text(
+            render_battle_result(challenge_id),
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📖 उत्तरे आणि स्पष्टीकरण पाहा", callback_data=f"brev:{challenge_id}:0")]
+            ]),
+            disable_web_page_preview=True,
+        )
+        return
+
+    await query.answer("ही बॅटल कृती ओळखता आली नाही.", show_alert=True)
+
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
         await send_private_notice(update)
@@ -563,6 +1179,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/start — मुख्य मेनू उघडा\n"
         "/subjects — विषय पाहा\n"
         "/quiz — नवीन सराव चाचणी सुरू करा\n"
+        "/battle — ग्रुपमध्ये बॅटलचे आव्हान द्या\n"
         "/score — तुमची प्रगती पाहा\n"
         "/cancel — सुरू असलेली चाचणी रद्द करा\n"
         "/help — ही मदत पाहा\n\n"
@@ -570,6 +1187,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "५ प्रश्न = ५ मिनिटे, १० प्रश्न = १० मिनिटे, २० प्रश्न = २० मिनिटे आणि ३० प्रश्न = ३० मिनिटे. प्रत्येक प्रश्नासाठी वेगळा वेळ नसतो.\n"
         "तुम्ही दिलेले प्रत्येक उत्तर लगेच जतन होते. हवे तेव्हा चाचणी पूर्ण करू शकता. वेळ संपल्यावर चाचणी आपोआप पूर्ण होते.\n\n"
         "तुमचा Telegram खाते क्रमांक, नाव, निवडलेली उत्तरे आणि चाचणीचे निकाल या बॉटच्या स्थानिक डेटाबेसमध्ये जतन होतात. प्रश्नांचा मूळ डेटाबेस बदलला जात नाही.\n\n"
+        "ग्रुपमध्ये /battle वापरून ५, १० किंवा १५ प्रश्नांचे आव्हान द्या. चॅनेलमध्ये बॉटला प्रशासक करून /battlepanel @channelusername वापरा. दोन्ही खेळाडूंना समान प्रश्न एकाच वेळी मिळतो.\n\n"
         "टीप: डेटाबेसची रचना आणि उत्तरांचे पर्याय तपासलेले असले तरी प्रत्येक उत्तराची MPSC च्या अधिकृत अंतिम उत्तरतालिकेशी स्वतंत्र पडताळणी झालेली असेलच असे नाही.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu(update.effective_user.id),
@@ -592,10 +1210,16 @@ async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     )
     await update.effective_message.reply_text(message, reply_markup=main_menu(user.id))
 
+
+
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     user = update.effective_user
     if not query or not user:
+        return
+    data = query.data or ""
+    if data.startswith(("bpanel:", "bsub:", "blen:", "bacc:", "bcancel:", "bans:", "brev:", "bresult:")):
+        await handle_battle_callback(query, context, user)
         return
     if not private_only(update):
         await query.answer("कृपया हा बॉट वैयक्तिक संदेशात वापरा.", show_alert=True)
@@ -603,7 +1227,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     assert bank and state
     state.touch_user(user.id, user.username or "", user.first_name or "")
     await query.answer()
-    data = query.data or ""
     try:
         if data == "menu:home":
             await query.edit_message_text(
@@ -975,9 +1598,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 async def post_init(application: Application) -> None:
-    global bank, state
+    global bank, state, battle_state
     bank = QuestionBank(DB_PATH)
     state = BotState(STATE_PATH)
+    battle_state = BattleState(STATE_PATH)
     logger.info(
         "प्रश्नसंच तयार आहे: %s | विषय=%d | प्रश्न=%d",
         DB_PATH,
@@ -997,6 +1621,10 @@ async def post_init(application: Application) -> None:
         else:
             schedule_timer(application, session_id, user_id)
 
+    for battle in battle_state.active_challenges():
+        if battle and battle["status"] == "active":
+            schedule_battle_timer(application, str(battle["challenge_id"]))
+
 
 def main() -> None:
     if not TOKEN:
@@ -1008,6 +1636,8 @@ def main() -> None:
         application.add_handler(CommandHandler("start", start))
         application.add_handler(CommandHandler("subjects", subjects_cmd))
         application.add_handler(CommandHandler("quiz", quiz_cmd))
+        application.add_handler(CommandHandler("battle", battle_cmd))
+        application.add_handler(CommandHandler("battlepanel", battlepanel_cmd))
         application.add_handler(CommandHandler("score", score_cmd))
         application.add_handler(CommandHandler("help", help_cmd))
         application.add_handler(CommandHandler("cancel", cancel_cmd))
