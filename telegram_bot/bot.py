@@ -15,7 +15,7 @@ from telegram.constants import ChatType, ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 
-from storage import BankError, BotState, QuestionBank
+from storage import BankError, BotState, QuestionBank, quiz_duration_seconds
 
 BOT_DIR = Path(__file__).resolve().parent
 ROOT = BOT_DIR.parent
@@ -27,7 +27,6 @@ DB_PATH = Path(os.getenv("MPSC_DB_PATH", str(ROOT / "database" / "normalized" / 
 STATE_PATH = Path(os.getenv("MPSC_BOT_STATE_DB", str(BOT_DIR / "data" / "bot_state.sqlite3"))).expanduser()
 LOG_LEVEL = os.getenv("MPSC_BOT_LOG_LEVEL", "INFO").upper()
 TIMER_REFRESH_SECONDS = max(5, min(30, int(os.getenv("MPSC_TIMER_REFRESH_SECONDS", "5"))))
-TIME_PER_QUESTION_OPTIONS = (30, 45, 60)
 
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL, logging.INFO),
@@ -124,16 +123,6 @@ def length_keyboard(slug: str) -> InlineKeyboardMarkup:
     ])
 
 
-def time_keyboard(slug: str, question_count: int) -> InlineKeyboardMarkup:
-    rows = []
-    for seconds in TIME_PER_QUESTION_OPTIONS:
-        total = question_count * seconds
-        label = f"⏱ {seconds} sec / Q  ·  {format_duration(total)} total"
-        rows.append([InlineKeyboardButton(label, callback_data=f"time:{slug}:{question_count}:{seconds}")])
-    rows.append([InlineKeyboardButton("⬅️ Question count", callback_data=f"sub:{slug}")])
-    return InlineKeyboardMarkup(rows)
-
-
 def question_keyboard(session_id: str, answered: bool = False) -> InlineKeyboardMarkup:
     if answered:
         rows = [[InlineKeyboardButton("➡️ Next Question", callback_data=f"next:{session_id}")]]
@@ -215,6 +204,7 @@ def render_quiz_screen(session_id: str, user_id: int) -> tuple[str, InlineKeyboa
         f"📚 <b>{esc(subject)}</b>",
         f"🧩 <b>Question {position + 1} of {total}</b>     ✅ {metrics['attempted']} answered",
         f"<code>{progress}</code>  <b>{round(100 * metrics['attempted'] / total) if total else 0}%</b>",
+        f"⏱ Total test time: <b>{format_duration(int(session['duration_seconds']))}</b>",
         timer_label,
         "━━━━━━━━━━━━━━━━━━━━",
         esc(short(str(row.get("question_text_mr") or row.get("question_text_en") or "Question unavailable"), 1050)),
@@ -394,7 +384,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     state.touch_user(user.id, user.username or "", user.first_name or "")
     await update.effective_message.reply_text(
         "<b>Welcome to MPSC Katta 📚</b>\n\n"
-        "Choose a subject, set your test length and time, then start your test.\n"
+        "Choose a subject and the number of questions. The whole test gets one minute per question.\n"
         "Your answers and progress are saved as you go.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu(user.id),
@@ -470,7 +460,7 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/score — Your saved progress\n"
         "/cancel — Cancel the active test\n"
         "/help — This help\n\n"
-        "Select a subject, question count and seconds per question. The total deadline is enforced by the bot, not your phone clock. Each answer is saved immediately. You can submit early or let the timer submit automatically.\n\n"
+        "Select a subject and question count. The entire test gets one minute per question: 5 questions = 5 minutes, 10 = 10 minutes, 20 = 20 minutes and 30 = 30 minutes. There is no separate per-question timer. The total deadline is enforced by the bot, not your phone clock. Each answer is saved immediately. You can submit early or let the timer submit automatically.\n\n"
         "Your Telegram user ID, display name, selected answers and test results are stored in the local state database. The question bank remains read-only.\n\n"
         "Note: structural database checks and answer-option links do not independently certify every fact against official MPSC final answer keys.",
         parse_mode=ParseMode.HTML,
@@ -578,28 +568,6 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             length = int(raw_length)
             if length not in (5, 10, 20, 30):
                 raise ValueError("Unsupported test length")
-            title = "All Subjects" if slug == "all" else subject_title(slug)
-            duration_examples = " · ".join(
-                f"{length * value // 60}m {length * value % 60:02d}s"
-                for value in TIME_PER_QUESTION_OPTIONS
-            )
-            await query.edit_message_text(
-                f"<b>⏱ Set your test timing</b>\n\n"
-                f"Subject: <b>{esc(title)}</b>\n"
-                f"Questions: <b>{length}</b>\n\n"
-                "Choose the time allowed for each question. Total test time is calculated automatically.\n"
-                f"<i>Available total times: {duration_examples}</i>",
-                parse_mode=ParseMode.HTML,
-                reply_markup=time_keyboard(slug, length),
-            )
-            return
-
-        if data.startswith("time:"):
-            _, slug, raw_length, raw_seconds = data.split(":", 3)
-            length = int(raw_length)
-            seconds_per_question = int(raw_seconds)
-            if length not in (5, 10, 20, 30) or seconds_per_question not in TIME_PER_QUESTION_OPTIONS:
-                raise ValueError("Invalid test timing selection")
             ids = bank.sample_question_ids(None if slug == "all" else slug, length)
             if len(ids) < length:
                 await query.edit_message_text(
@@ -607,7 +575,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                     reply_markup=main_menu(user.id),
                 )
                 return
-            duration_seconds = length * seconds_per_question
+
+            duration_seconds = quiz_duration_seconds(length)
             message_id = query.message.message_id if query.message else None
             session_id = state.create_session(
                 user.id,
