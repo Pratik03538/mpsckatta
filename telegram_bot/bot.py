@@ -144,12 +144,12 @@ def question_keyboard(session_id: str, position: int, answered: bool = False) ->
     else:
         rows = [
             [
-                InlineKeyboardButton("🅰 अ", callback_data=f"ans:{session_id}:{position}:A"),
-                InlineKeyboardButton("🅱 ब", callback_data=f"ans:{session_id}:{position}:B"),
+                InlineKeyboardButton("अ पर्याय", callback_data=f"ans:{session_id}:{position}:A"),
+                InlineKeyboardButton("ब पर्याय", callback_data=f"ans:{session_id}:{position}:B"),
             ],
             [
-                InlineKeyboardButton("🅲 क", callback_data=f"ans:{session_id}:{position}:C"),
-                InlineKeyboardButton("🅳 ड", callback_data=f"ans:{session_id}:{position}:D"),
+                InlineKeyboardButton("क पर्याय", callback_data=f"ans:{session_id}:{position}:C"),
+                InlineKeyboardButton("ड पर्याय", callback_data=f"ans:{session_id}:{position}:D"),
             ],
         ]
     rows.append([InlineKeyboardButton("📤 चाचणी पूर्ण करा", callback_data=f"submitask:{session_id}")])
@@ -209,7 +209,7 @@ def render_quiz_screen(session_id: str, user_id: int) -> tuple[str, InlineKeyboa
     if remaining <= 60:
         timer_label = f"⚠️ <b>उरलेला वेळ: {format_duration(remaining)}</b>"
     if remaining <= 10:
-        timer_label = f"🚨 <b>शेवटची काही सेकंद: {format_duration(remaining)}</b>"
+        timer_label = f"🚨 <b>शेवटचे काही सेकंद: {format_duration(remaining)}</b>"
 
     percent = round(100 * metrics["attempted"] / total) if total else 0
     question_text = row.get("question_text_mr") or "हा प्रश्न मराठीत उपलब्ध नाही."
@@ -488,7 +488,7 @@ async def show_result_in_callback(query, application: Application, session_id: s
     )
 
 
-async async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
         await send_private_notice(update)
         return
@@ -503,7 +503,7 @@ async async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         reply_markup=main_menu(user.id),
     )
 
-async async def subjects_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def subjects_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
         await send_private_notice(update)
         return
@@ -516,7 +516,7 @@ async async def subjects_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE)
         reply_markup=subject_keyboard(False),
     )
 
-async async def quiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def quiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
         await send_private_notice(update)
         return
@@ -529,7 +529,7 @@ async async def quiz_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         reply_markup=subject_keyboard(True),
     )
 
-async async def show_score(send_callable, user_id: int) -> None:
+async def show_score(send_callable, user_id: int) -> None:
     assert state
     progress = state.progress(user_id)
     accuracy = 100 * progress["total_correct"] / progress["total_answered"] if progress["total_answered"] else 0
@@ -554,7 +554,7 @@ async def score_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await show_score(update.effective_message.reply_text, user.id)
 
 
-async async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
         await send_private_notice(update)
         return
@@ -575,7 +575,7 @@ async async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         reply_markup=main_menu(update.effective_user.id),
     )
 
-async async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def cancel_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
         await send_private_notice(update)
         return
@@ -728,7 +728,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 state.set_message_id(session_id, user.id, query.message.message_id)
             rendered = render_quiz_screen(session_id, user.id)
             if not rendered:
-                raise BankError("Could not restore the saved test")
+                raise BankError("जतन केलेली चाचणी पुन्हा उघडता आली नाही.")
             text, markup = rendered
             await query.edit_message_text(
                 text,
@@ -840,7 +840,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
                 rendered = render_quiz_screen(session_id, user.id)
                 if not rendered:
-                    raise BankError("Next question could not be loaded")
+                    raise BankError("पुढचा प्रश्न उघडता आला नाही.")
                 screen_text, markup = rendered
                 await query.edit_message_text(
                     screen_text,
@@ -891,7 +891,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 return
             rendered = render_quiz_screen(session_id, user.id)
             if not rendered:
-                raise BankError("Next question could not be loaded")
+                raise BankError("पुढचा प्रश्न उघडता आला नाही.")
             text, markup = rendered
             await query.edit_message_text(
                 text,
@@ -979,7 +979,7 @@ async def post_init(application: Application) -> None:
     bank = QuestionBank(DB_PATH)
     state = BotState(STATE_PATH)
     logger.info(
-        "MPSC question bank ready: %s | subjects=%d | questions=%d",
+        "प्रश्नसंच तयार आहे: %s | विषय=%d | प्रश्न=%d",
         DB_PATH,
         len(bank.subjects()),
         22_965,
@@ -1012,7 +1012,7 @@ def main() -> None:
         application.add_handler(CommandHandler("help", help_cmd))
         application.add_handler(CommandHandler("cancel", cancel_cmd))
         application.add_handler(CallbackQueryHandler(on_callback))
-        logger.info("Starting MPSC Katta Telegram bot polling")
+        logger.info("एमपीएससी कट्टा बॉट सुरू होत आहे")
         application.run_polling(allowed_updates=["message", "callback_query"])
     except BankError as exc:
         raise SystemExit(f"प्रश्नसंच तपासणी अयशस्वी: {exc}") from exc
