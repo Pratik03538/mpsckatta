@@ -1632,7 +1632,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu(user.id),
     )
-    await handle_battle_start_payload(update, context, user)
+    # Battle starts and resumes only from the group; /start is not part of Battle Arena.
 
 async def subjects_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not private_only(update):
@@ -1694,7 +1694,8 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/start — मुख्य मेनू उघडा\n"
         "/subjects — विषय पाहा\n"
         "/quiz — नवीन सराव चाचणी सुरू करा\n"
-        "/battle — ग्रुपमध्ये बॅटलचे आव्हान द्या\n"
+        "/battle — ग्रुपमध्ये Open Challenge तयार करा\n"
+        "/bresume — ग्रुपमधील तुमची Battle screen पुन्हा उघडा\n"
         "/score — तुमची प्रगती पाहा\n"
         "/cancel — सुरू असलेली चाचणी रद्द करा\n"
         "/help — ही मदत पाहा\n\n"
@@ -1702,11 +1703,11 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "५ प्रश्न = ५ मिनिटे, १० प्रश्न = १० मिनिटे, २० प्रश्न = २० मिनिटे आणि ३० प्रश्न = ३० मिनिटे. प्रत्येक प्रश्नासाठी वेगळा वेळ नसतो.\n"
         "तुम्ही दिलेले प्रत्येक उत्तर लगेच जतन होते. हवे तेव्हा चाचणी पूर्ण करू शकता. वेळ संपल्यावर चाचणी आपोआप पूर्ण होते.\n\n"
         "तुमचा Telegram खाते क्रमांक, नाव, निवडलेली उत्तरे आणि चाचणीचे निकाल या बॉटच्या स्थानिक डेटाबेसमध्ये जतन होतात. प्रश्नांचा मूळ डेटाबेस बदलला जात नाही.\n\n"
-        "ग्रुपमध्ये /battle वापरून खुले आव्हान तयार करा. आव्हानकर्ता विषय, प्रत्येक प्रश्नासाठी ३० / ४५ / ६० सेकंद आणि ५ / १० / १५ प्रश्न निवडतो. दुसरा सदस्य फक्त खुले आव्हान स्वीकारतो. चॅनेलमध्ये प्रशासकाने बॉटला पोस्ट परवानगी देऊन वैयक्तिक संदेशातून /battlepanel @channelusername वापरावे.\n"
-        "स्वीकारल्यानंतर दोन्ही खेळाडूंनी बॉटच्या private chat मध्ये /start करणे आवश्यक आहे. Challenger ने सामना सुरू करा confirm केल्यावर दोघांची स्वतंत्र private प्रश्नपत्रिका सुरू होते.\n"
+        "ग्रुपमध्ये /battle वापरून Open Challenge तयार करा. Challenger विषय, प्रत्येक प्रश्नासाठी ३० / ४५ / ६० सेकंद आणि ५ / १० / १५ प्रश्न निवडतो. बाकी सदस्यांना फक्त Open Challenge आणि Accept दिसते.\n"
+        "बॉट या ग्रुपमध्ये administrator असणे आवश्यक आहे. Subject/time/question selector फक्त challenger ला या ग्रुपमध्ये ephemeral screen म्हणून दिसतो. Accept झाल्यावर challenger ला याच ग्रुपमध्ये Start confirmation मिळते. कोणालाही bot चा private chat उघडण्याची गरज नाही.\n"
         "दोघांना समान प्रश्नांचा संच आणि क्रम मिळतो; मात्र प्रत्येकाचा current question, timer आणि progress स्वतंत्र असतो. एकाने उत्तर दिले किंवा वेळ संपली तरी दुसऱ्याची चाचणी थांबत नाही.\n"
-        "प्रत्येक खेळाडू स्वतःची सबमिशन पूर्ण केल्यानंतर स्वतःची उत्तरे आणि स्पष्टीकरण फक्त private chat मध्ये पाहू शकतो. ग्रुपमध्ये प्रश्न किंवा answer review दिसत नाही.\n"
-        "अंतिम निकाल दोघे पूर्ण झाल्यावरच ठरतो. गुण समान असल्यास कमी एकूण उत्तरवेळ जिंकतो.\n\n"
+        "प्रत्येक खेळाडू स्वतःची सबमिशन पूर्ण केल्यानंतर स्वतःची उत्तरे आणि स्पष्टीकरण group मध्ये फक्त स्वतःला दिसणाऱ्या ephemeral screen वर पाहू शकतो. इतर सदस्यांना प्रश्न किंवा answer review दिसत नाही.\n"
+        "अंतिम निकाल दोघे पूर्ण झाल्यावरच ठरतो. Offline असताना ephemeral screen न पोहोचल्यास group मध्ये /bresume वापरून ती पुन्हा उघडा.\n\n"
         "टीप: डेटाबेसची रचना आणि उत्तरांचे पर्याय तपासलेले असले तरी प्रत्येक उत्तराची MPSC च्या अधिकृत अंतिम उत्तरतालिकेशी स्वतंत्र पडताळणी झालेली असेलच असे नाही.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu(update.effective_user.id),
@@ -1737,7 +1738,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not query or not user:
         return
     data = query.data or ""
-    if data.startswith(("bpanel:", "bsub:", "btime:", "blen:", "bacc:", "bconfirm:", "bcancel:", "bans:", "brev:", "bresult:")):
+    if data.startswith(("bpanel:", "bclaim:", "bsub:", "btime:", "blen:", "bacc:", "bconfirm:", "bcancel:", "bans:", "brev:", "bresult:")):
         try:
             await handle_battle_callback(query, context, user)
         except Exception:
@@ -2171,6 +2172,7 @@ def main() -> None:
         application.add_handler(CommandHandler("quiz", quiz_cmd))
         application.add_handler(CommandHandler("battle", battle_cmd))
         application.add_handler(CommandHandler("battlepanel", battlepanel_cmd))
+        application.add_handler(CommandHandler("bresume", battle_resume_cmd))
         application.add_handler(CommandHandler("score", score_cmd))
         application.add_handler(CommandHandler("help", help_cmd))
         application.add_handler(CommandHandler("cancel", cancel_cmd))
