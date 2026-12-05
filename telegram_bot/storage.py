@@ -12,6 +12,13 @@ class BankError(RuntimeError):
     pass
 
 
+def quiz_duration_seconds(question_count: int) -> int:
+    """One minute for the entire test per selected question."""
+    if question_count not in {5, 10, 20, 30}:
+        raise ValueError("Question count must be 5, 10, 20 or 30")
+    return question_count * 60
+
+
 class QuestionBank:
     """Read-only access to the final normalized MPSC question database."""
 
