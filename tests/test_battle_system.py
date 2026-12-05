@@ -124,11 +124,11 @@ class BattleStateTests(unittest.TestCase):
 
     def test_equal_score_is_decided_by_total_answer_time(self):
         # A is quicker on total response time; B gets one of the same two points.
-        self._answer_both(0, 1_003, 1_010, first_correct=True)
-        self._answer_both(1, 1_015, 1_011, second_correct=True)
-        self._answer_both(2, 1_017, 1_013)
-        self._answer_both(3, 1_019, 1_015)
-        self._answer_both(4, 1_021, 1_017)
+        self._answer_both(0, 1_006, 1_013, first_correct=True)
+        self._answer_both(1, 1_018, 1_019, second_correct=True)
+        self._answer_both(2, 1_020, 1_023)
+        self._answer_both(3, 1_024, 1_027)
+        self._answer_both(4, 1_028, 1_031)
 
         result = self.state.result(self.challenge_id)
         self.assertEqual(result["status"], "completed")
