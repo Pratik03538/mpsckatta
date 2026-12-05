@@ -191,6 +191,7 @@ class BotState:
                 "finish_reason": "TEXT",
                 "elapsed_seconds": "INTEGER NOT NULL DEFAULT 0",
                 "message_id": "INTEGER",
+                "screen_mode": "TEXT NOT NULL DEFAULT 'quiz'",
             }
             for name, definition in additions.items():
                 if name not in columns:
@@ -326,6 +327,15 @@ class BotState:
             con.execute(
                 "UPDATE quiz_sessions SET message_id=? WHERE session_id=? AND user_id=?",
                 (message_id, session_id, user_id),
+            )
+
+    def set_screen_mode(self, session_id: str, user_id: int, mode: str) -> None:
+        if mode not in {"quiz", "confirm"}:
+            raise ValueError("Unsupported quiz screen mode")
+        with self._connect() as con:
+            con.execute(
+                "UPDATE quiz_sessions SET screen_mode=? WHERE session_id=? AND user_id=? AND status='active'",
+                (mode, session_id, user_id),
             )
 
     def record_answer(
