@@ -5,7 +5,7 @@ Telegram quiz bot for the normalized mpsc_student_ready_22965.db database.
 ## Test experience
 - Select one of the eight subjects or take a mixed-subject test.
 - Choose 5, 10, 20 or 30 questions.
-- Choose 30, 45 or 60 seconds per question; the total test duration is calculated before the test begins.
+- The entire test receives one minute per question: 5 questions = 5 minutes, 10 = 10 minutes, 20 = 20 minutes and 30 = 30 minutes. There is no separate per-question timer.
 - A single clean test card shows the subject, current question, answered progress bar, remaining time and four answer choices.
 - Answers are saved immediately. A duplicate tap, an out-of-order tap or an answer after the server deadline is rejected.
 - Submit early with a confirmation step, or let the server deadline auto-submit the test.
@@ -48,7 +48,7 @@ Or run telegram_bot/run_bot.ps1 after installing requirements.
 - /help — Usage and privacy details
 
 ## Timer and screen updates
-The test deadline is stored as a server-side Unix timestamp in the state database. The phone's clock is never authoritative. The Telegram test card refreshes every MPSC_TIMER_REFRESH_SECONDS (default 5 seconds), and refreshes each second during the final 10 seconds. The answer handler independently checks the deadline, so late taps are rejected even if the visible card has not refreshed yet.
+The test deadline is stored as a server-side Unix timestamp in the state database. The phone's clock is never authoritative. The total countdown is shown on the Telegram test card. It refreshes every MPSC_TIMER_REFRESH_SECONDS (default 5 seconds), and refreshes each second during the final 10 seconds. Question changes do not reset the countdown. The answer handler independently checks the deadline, so late taps are rejected even if the visible card has not refreshed yet.
 
 Optional setting in telegram_bot/.env:
 
